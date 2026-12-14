@@ -1,0 +1,54 @@
+name: Bug report
+description: Report an installation, recording, graph or hardware issue.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Use short, redacted examples. Keep private logs, history databases, Steam files, HTML exports and controller configurations off GitHub.
+  - type: input
+    id: version
+    attributes:
+      label: PulseBench version
+      placeholder: "0.7.8"
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation method
+      options:
+        - GitHub release installer
+        - Locally built installer
+        - Python source checkout
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Linux distribution and desktop
+      placeholder: "Debian 13, KDE Plasma, Wayland"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Describe the steps from a normal launch. No need to run a stress test or change hardware settings.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Include the relevant hardware model or a redacted error message if helpful.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I checked my report and any images for personal details, identifiers and credentials.
+          required: true

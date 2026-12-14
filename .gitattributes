@@ -1,0 +1,12 @@
+* text=auto
+*.py text eol=lf
+*.sh text eol=lf
+*.c text eol=lf
+*.md text eol=lf
+pulsebench-game text eol=lf
+*.service text eol=lf
+*.socket text eol=lf
+*.png binary
+# Keep exact upstream notices and patch context, including their line endings.
+licenses/** -text
+patches/** -text

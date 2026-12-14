@@ -1,5 +1,6 @@
 .gitignore
 BUILD.md
+CONTRIBUTING.md
 LICENSE
 LICENSES.txt
 README-078.txt
@@ -24,6 +25,11 @@ credits.py
 curve_tools.py
 curve_ui.py
 dashboards.py
+docs/screenshots/cooling.png
+docs/screenshots/fan-worksheet.png
+docs/screenshots/game.png
+docs/screenshots/overview.png
+docs/screenshots/timeline.png
 equations.py
 fan_pwm.py
 fanadvice.py

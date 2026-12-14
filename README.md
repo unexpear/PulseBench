@@ -2,9 +2,25 @@
 
 [**Download the Linux x86-64 installer (64 MiB)**](https://github.com/unexpear/PulseBench/releases/download/v0.7.8/PulseBench-0.7.8-Linux-x86_64.zip) · [Release notes](https://github.com/unexpear/PulseBench/releases/tag/v0.7.8) · [SHA-256](https://github.com/unexpear/PulseBench/releases/download/v0.7.8/PulseBench-0.7.8-Linux-x86_64.zip.sha256)
 
-PulseBench records PC performance locally. Use the timeline to see whether a slow frame coincided with changes in CPU or GPU clocks, memory use, fan speed, temperature, or game traffic. Compare two sessions or inspect the readings behind a suggestion. A coincidence on a graph does not establish a cause.
+PulseBench records Linux PC performance locally. When a game stutters, line up the slow frame with CPU and GPU clocks, memory use, temperatures, fan speeds and network traffic.
 
-**Monitor only is the default.** No account is needed. The recorder does not change fan curves during setup. Control transfers require enabling the integration and reviewing each transfer. Existing controllers can still apply their own profiles.
+**No account required. Monitor only by default.** Setup leaves your fan curves alone. Sending a curve to CoolerControl requires a separate review and confirmation.
+
+[Install PulseBench](#install-and-start-recording) · [Record a game](#record-a-game) · [Optional features](#optional-features) · [Report a bug](https://github.com/unexpear/PulseBench/issues/new/choose)
+
+## Screenshots
+
+[![PulseBench Overview with 12 charts for temperature, utilization, memory, clock speeds, power and fan RPM](docs/screenshots/overview.png)](docs/screenshots/overview.png)
+
+*The screenshots show the actual PulseBench 0.7.8 interface with simulated readings and fictional game sessions. Click any image to see it at full size.*
+
+| Compare two gaming sessions | Inspect a moment on the timeline |
+| --- | --- |
+| [![Two sessions showing frame times, FPS, GPU load and UDP traffic at the same elapsed second](docs/screenshots/game.png)](docs/screenshots/game.png) | [![CPU temperature and fan RPM on a shared five-minute time axis with a selected reading](docs/screenshots/timeline.png)](docs/screenshots/timeline.png) |
+| Use the shared cursor to compare a slow frame with GPU load and network traffic. Matching spikes are clues, not proof of a cause. | Select a moment to see temperatures and fan speeds together. Choose sensors and adjust the axes to investigate a shorter interval. |
+| **Explore fan response** | **Draft a fan curve** |
+| [![Cooling plot of 900 paired CPU temperature and case fan RPM readings](docs/screenshots/cooling.png)](docs/screenshots/cooling.png) | [![Fan curve worksheet with six editable temperature and duty points and a saved example profile](docs/screenshots/fan-worksheet.png)](docs/screenshots/fan-worksheet.png) |
+| Each dot pairs a temperature with a measured fan speed. Look for the range where RPM starts climbing. | Save and compare drafts before deciding whether to send one to CoolerControl. The example settings are illustrative. |
 
 ## Install and start recording
 
@@ -69,9 +85,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -B pulsebench.py --self-test
 
 The helper and catalog tests skip when the optional assets are absent. For release testing, run the packaged GUI smoke test in a disposable home. Check first recording, upgrade with login disabled, and monitor-only behavior on a machine without optional sensors.
 
-[Open a beta issue](https://github.com/unexpear/PulseBench/issues/new) and include your distro, desktop session, PulseBench version, installation method, steps and expected result. Redact usernames, paths, account IDs and device identifiers. Keep raw history, Steam files, controller configuration and private logs off public issues. HTML reports include game titles, times, readings and findings.
+[Open a beta issue](https://github.com/unexpear/PulseBench/issues/new/choose) and include your distro, desktop session, PulseBench version, installation method, steps and expected result. Redact usernames, paths, account IDs and device identifiers. Keep raw history, Steam files, controller configuration and private logs off public issues. HTML reports include game titles, times, readings and findings.
 
-See [usage notes](README-078.txt) for graph controls, recording privacy and troubleshooting.
+See [usage notes](README-078.txt) for graph controls, recording privacy and troubleshooting. Read the [contribution guide](CONTRIBUTING.md) before submitting a patch or a screenshot.
 
 ## License
 

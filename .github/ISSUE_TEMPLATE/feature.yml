@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement or request hardware support.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Use sample data and omit usernames, serial numbers, account IDs, access tokens and full logs.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to do?
+      description: Describe the task and where the current app falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What would help?
+      description: Include an example or a hardware model if relevant.
+    validations:
+      required: true

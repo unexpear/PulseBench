@@ -47,3 +47,10 @@ created-apps.json
 
 # Keep the SQLite runtime notice in source releases.
 !licenses/python/LICENSE.sqlite.txt
+
+# Only the reviewed demo screenshots are intended for publication.
+!docs/screenshots/overview.png
+!docs/screenshots/timeline.png
+!docs/screenshots/game.png
+!docs/screenshots/cooling.png
+!docs/screenshots/fan-worksheet.png
