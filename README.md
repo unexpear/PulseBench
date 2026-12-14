@@ -1,14 +1,42 @@
-# PulseBench 0.7.8 · Linux beta
+# PulseBench 0.7.8 · Public beta
+
+[**Download the Linux x86-64 installer (64 MiB)**](https://github.com/unexpear/PulseBench/releases/download/v0.7.8/PulseBench-0.7.8-Linux-x86_64.zip) · [Release notes](https://github.com/unexpear/PulseBench/releases/tag/v0.7.8) · [SHA-256](https://github.com/unexpear/PulseBench/releases/download/v0.7.8/PulseBench-0.7.8-Linux-x86_64.zip.sha256)
 
 PulseBench records PC performance locally. Use the timeline to see whether a slow frame coincided with changes in CPU or GPU clocks, memory use, fan speed, temperature, or game traffic. Compare two sessions or inspect the readings behind a suggestion. A coincidence on a graph does not establish a cause.
 
 **Monitor only is the default.** No account is needed. The recorder does not change fan curves during setup. Control transfers require enabling the integration and reviewing each transfer. Existing controllers can still apply their own profiles.
 
-## Getting started
+## Install and start recording
 
-Target platform is Linux x86-64. The beta targets Bazzite KDE and systems with Debian 13 era desktop libraries. Hardware support depends on Linux drivers and permissions. The [build guide](BUILD.md) lists dependencies and the steps for creating an installer.
+Use a **64-bit Intel or AMD Linux desktop**. We tested on Bazzite KDE and in an isolated environment with Debian 13 libraries. Other Linux desktops and sensor chips need more testing. See [desktop dependencies](BUILD.md#prerequisites) if the app won't open.
 
-With the full ZIP, extract it, review the login checkbox, then open `Install-PulseBench` as your desktop user. Quit the previous recorder from its tray menu before upgrading. The app starts recording when it opens. The initial interval is 20 seconds. For games, select one-second recording in Quick Setup. The default storage target is 3 GiB.
+1. Download `PulseBench-0.7.8-Linux-x86_64.zip` using the link above. GitHub's **Code → Download ZIP** contains the source code only.
+2. Extract the ZIP. If upgrading, quit the existing recorder from its tray menu.
+3. Open **Install-PulseBench** as your regular desktop user. If your file manager asks, mark the file executable under **Properties → Permissions**. In a terminal opened in the extracted folder, you can also run `chmod +x Install-PulseBench` followed by `./Install-PulseBench`.
+4. Review **Start recording when I log in**, then click **Install and open**. The basic installation needs no administrator password.
+5. In **Quick Setup**, choose a recording interval and select **Save quick setup and close**. The default is 20 seconds. Choose one second for gaming. Leave app traffic unchecked unless you want to record application names and traffic totals.
+6. Check **Timeline** after a couple of intervals. Look for new readings and the recording indicator. Missing fan or temperature sensors can reflect Linux driver support. The default storage target is 3 GiB.
+
+To stop recording, use **Pause recording** on the Timeline or **Quit PulseBench** in the tray. Closing the window can leave recording active.
+
+<details>
+<summary>Optional download check</summary>
+
+Save the ZIP and its linked SHA-256 file in the same directory. Run the following in that directory before extracting.
+
+```sh
+sha256sum -c PulseBench-0.7.8-Linux-x86_64.zip.sha256
+```
+
+Expect `PulseBench-0.7.8-Linux-x86_64.zip: OK`. If verification fails, do not run the installer.
+
+</details>
+
+## Record a game
+
+Open **Settings → Dependencies**. With native Steam signed in once, exit Steam completely and review **Configure games**. Install MangoHud if prompted. Relaunch Steam and play a game. In **Gaming**, select the recorded session and click **Load graphs**. For traffic comparisons, enable app traffic before starting the game. CPU and GPU monitoring work without game or network setup.
+
+## Run from source
 
 To run the recorder from a checkout, use Python 3.12 with Qt desktop libraries installed.
 
@@ -41,7 +69,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -B pulsebench.py --self-test
 
 The helper and catalog tests skip when the optional assets are absent. For release testing, run the packaged GUI smoke test in a disposable home. Check first recording, upgrade with login disabled, and monitor-only behavior on a machine without optional sensors.
 
-Report your distro, desktop session, PulseBench version, installation method, steps and expected result. Redact usernames, paths, account IDs and device identifiers. Keep raw history, Steam files, controller configuration and private logs off public issues. HTML reports include game titles, times, readings and findings.
+[Open a beta issue](https://github.com/unexpear/PulseBench/issues/new) and include your distro, desktop session, PulseBench version, installation method, steps and expected result. Redact usernames, paths, account IDs and device identifiers. Keep raw history, Steam files, controller configuration and private logs off public issues. HTML reports include game titles, times, readings and findings.
 
 See [usage notes](README-078.txt) for graph controls, recording privacy and troubleshooting.
 
