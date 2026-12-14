@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>PulseBench • Session report</title>
+<style>
+body{background:#101722;color:#e5eef7;font:15px/1.45 system-ui;margin:3% auto;width:94%}
+header,summary{color:#84e2c6;font-weight:650}h1{font-size:20px}input{width:88px;padding:7px;background:#172637;color:white;border:1px solid #567489}button,select{padding:9px;margin:4px;border-radius:6px;background:#223247;color:white;border:1px solid #43546a;max-width:95%}
+main{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:18px}
+section{min-width:0}canvas{width:100%;cursor:crosshair;touch-action:none}p{color:#bed0df}summary{cursor:pointer}
+@media(max-width:750px){main{grid-auto-flow:row}}
+</style>
+<header>PULSEBENCH　 /　 SESSION REVIEW</header>
+<p>Move or use arrow keys to inspect elapsed time across sessions. Red markers show slow seconds. Blank areas indicate missing readings. Auto FPS and frame time use logarithmic scales. Hover on a graph for an explanation.</p>
+<button id="full">Full session</button><select id="jump" aria-label="Jump to slow second"><option value="">Jump to slow second…</option></select>
+<form id="axes">
+<label>From <input id="begin" type="number" min="0" required></label>
+<label>to <input id="stop" type="number" min="1" required> s</label>
+<select id="series" aria-label="Y axis"></select>
+<label>Min <input id="low" type="number" step="any" required></label>
+<label>Max <input id="topValue" type="number" step="any" required></label>
+<button>Apply axes</button><button type="button" id="auto">Auto Y</button><span id="err" role="status"></span></form>
+<main></main><script>
+"use strict";
+const {reports,keys,labels,colors,high,limits,windowRange,hints}=/*PAYLOAD*/;
+const end=Math.max(...reports.map(d=>d.rows.length))-1;
+let [lo,hi]=windowRange||[0,Math.max(1,end)],index=lo;
+const get=id=>document.getElementById(id);
+const add=(parent,type,text)=>{const e=document.createElement(type);e.textContent=text||'';parent.append(e);return e};
+const jump=document.querySelector('#jump');
+const series=get('series');
+for(const k of keys)add(series,'option',labels[k]).value=k;
+function sync(){
+ get('begin').value=lo;get('stop').value=hi;
+ const k=series.value;
+ [get('low').value,get('topValue').value]=limits[k]||[0,high[k]];
+ for(const id of ['low','topValue'])get(id).defaultValue=get(id).value;series.title=hints[k];get('err').textContent=''
+}
+series.onchange=sync;
+get('axes').onsubmit=e=>{
+ e.preventDefault();
+ const [a,b,l,h]=['begin','stop','low','topValue'].map(id=>get(id).valueAsNumber);
+ if(a>=b||b>Math.max(1,end)||l>=h||h-l<.00001||Math.max(Math.abs(l),Math.abs(h))>1e12){
+ get('err').textContent=' Check the time range and minimum / maximum.';return}
+ lo=a;hi=b;index=Math.max(a,Math.min(b,index));
+ if(l!==Number(get('low').defaultValue)||h!==Number(get('topValue').defaultValue))limits[series.value]=[l,h];
+ sync();draw()
+};
+get('auto').onclick=()=>{delete limits[series.value];sync();draw()};
+const panels=reports.map((d,i)=>{
+ const section=add(document.querySelector('main'),'section');
+ add(section,'h1',d.title);add(section,'p',d.notes[0]);add(section,'p',d.notes[1]);
+ const stamp=add(section,'header'),canvas=add(section,'canvas');canvas.tabIndex=0;
+ const details=add(section,'details');add(details,'summary','Findings and measurements');
+ for(const line of d.notes.slice(2))add(details,'p',line);
+ for(const t of d.events)add(jump,'option',(i?'B':'A')+' +'+t+' s • '+d.rows[t][0]+' ms').value=t;
+ canvas.onpointermove=e=>{canvas.title=hints[keys[Math.floor(e.offsetY/110)]]||'';index=Math.min(hi,Math.max(lo,Math.round(lo+(e.offsetX-54)*(hi-lo)/(canvas.clientWidth-64))));draw()};
+ canvas.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();index=Math.min(hi,Math.max(lo,index+(e.key=='ArrowRight'?1:-1)));draw()}};
+ return {d,canvas,stamp}
+});
+function draw(){
+ for(const {d,canvas,stamp} of panels){
+ const w=canvas.clientWidth,h=keys.length*110+25,r=devicePixelRatio||1;
+ canvas.width=w*r;canvas.height=h*r;canvas.style.height=h+'px';
+ const ctx=canvas.getContext('2d');ctx.scale(r,r);ctx.font='12px system-ui';
+ const X=i=>54+(w-64)*(i-lo)/(hi-lo);
+ stamp.textContent='+'+index+' s • '+(d.rows[index]?new Date(1000*(d.start+index)).toLocaleTimeString():'Outside session');
+ keys.forEach((k,j)=>{
+ const [bottom,top]=limits[k]||[0,high[k]];
+ const y=j*110+24,Y=v=>y+76-76*(k<=1&&!limits[k]?Math.log1p(v)/Math.log1p(top):(v-bottom)/(top-bottom));
+ ctx.fillStyle='#192638';ctx.fillRect(54,y,w-64,76);ctx.fillStyle='#a4b7ca';ctx.fillText(top,3,y+10,48);ctx.fillText(bottom,3,y+76,48);
+ ctx.fillStyle=ctx.strokeStyle=colors[j%colors.length];ctx.fillText(labels[k]+'   '+(d.rows[index]?.[k]??'—'),54,y-7);
+ ctx.save();ctx.beginPath();ctx.rect(53,y-1,w-62,78);ctx.clip();ctx.beginPath();let gap=true;
+ for(let t=lo;t<=Math.min(hi,d.rows.length-1);t++){
+ const v=d.rows[t][k];if(v===null){gap=true;continue}
+ if(gap){ctx.moveTo(X(t),Y(v));ctx.fillRect(X(t),Y(v),2,2)}else ctx.lineTo(X(t),Y(v));gap=false
+ }ctx.stroke();ctx.restore();
+ });
+ ctx.fillStyle='#ff806d';for(const t of d.events)if(t>=lo&&t<=hi)ctx.fillRect(X(t),22,2,8);
+ ctx.fillStyle='#dde8f5';ctx.fillRect(X(index),22,1,h-43);
+ ctx.fillText('+'+lo+' s',54,h-5);ctx.fillText('+'+hi+' s',w-65,h-5);
+ }
+}
+jump.onchange=()=>{if(!jump.value)return;index=Number(jump.value);lo=Math.max(0,index-15);hi=Math.max(1,Math.min(end,index+15));sync();draw()};
+document.querySelector('#full').onclick=()=>{lo=0;hi=Math.max(1,end);jump.value='';for(const k of keys)delete limits[k];sync();draw()};
+window.onresize=draw;sync();draw();
+</script></html>

@@ -1,0 +1,54 @@
+PulseBench reference build inputs
+
+The build checks local files against these manifests without making network
+requests. Each manifest uses tab-separated fields without a header.
+
+runtime.tsv
+  Relative file in _internal, binary SHA-256, distribution name and version,
+  and a space-separated list of notice paths relative to licenses/.
+  The Qt and Shiboken binaries match the wheel RECORD entries for version
+  6.8.3. ICU comes with the Qt wheel. The Qt source archive references and
+  SHA-256 values appear in Qt-6.8.3.txt. Qt attribution includes optional
+  and platform-specific code. ICU's notice comes from the release-73-2 tag.
+  https://github.com/unicode-org/icu/blob/release-73-2/icu4c/LICENSE
+
+  CPython files were compared with the published standalone build archive.
+  The full archive provides extension license information through PYTHON.json.
+  https://github.com/astral-sh/python-build-standalone/releases/tag/20261211
+  cpython-3.12.16+20261211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+  cd332a11067f6b347839bc5f88a350b0bc00437a1e1db7629d66e03a7d4fba56
+  cpython-3.12.16+20261211-x86_64-unknown-linux-gnu-pgo+lto-full.tar.zst
+  92d5f5b5020b6e55685ed5893cd5d8701ee948a4da940cfaac7f9532214dd861
+  https://github.com/python/cpython/blob/v3.12.16/Doc/license.rst
+
+debian/matches.tsv
+  Relative file in benchmark/, binary package name, version, package URL,
+  file SHA-256, package SHA-256, file path within the package, notice name
+  (in licenses/debian/ with .txt appended), notice SHA-256, Debian source
+  entry. The source entry defaults to the binary package name if omitted
+  by Debian. Multiple binaries can share an identical notice. GCC runtime
+  packages link to gcc-14-base and PHP packages to php8.4-common.
+  Debian references to /usr/share/common-licenses/ use the corresponding
+  license names here. Unversioned GPL and LGPL refer to GPL-3 and LGPL-3.
+
+debian/sources.tsv
+  Source package, version, source file URL and SHA-256. All files for each
+  source package are listed, including Debian packaging and changes.
+  Debian mirrors change over time. If an exact package has rotated off a
+  mirror, use the listed version and hash at https://snapshot.debian.org/.
+
+The reference package and source metadata were checked against Debian's
+signed InRelease files for amd64 main in trixie and trixie-security.
+Packages.xz and Sources.xz SHA-256 values used for the reference manifests
+
+  https://deb.debian.org/debian/dists/trixie/main/
+  binary-amd64/Packages.xz
+  be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412
+  source/Sources.xz
+  b449439c113900c8607c1005f7a1ec0704d0f3b7376ba312b2150c79e4e4e06c
+
+  https://deb.debian.org/debian-security/dists/trixie-security/main/
+  binary-amd64/Packages.xz
+  437e8cbd4e5a056a943f0ab398d239bae58fc53c2d1e2bffd83c9410a666cddf
+  source/Sources.xz
+  2f960c695aa79fb2fd8fc2648c69aa0b9f58581f05646d6b5796fc8f9e27d894

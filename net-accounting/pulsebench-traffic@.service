@@ -1,0 +1,10 @@
+[Unit]
+Description=PulseBench user session traffic accounting for UID %i
+[Service]
+ExecStart=/usr/local/libexec/pulsebench-traffic/traffic %i
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH

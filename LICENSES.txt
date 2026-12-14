@@ -1,0 +1,72 @@
+PulseBench • Credits and component notices
+
+The original PulseBench application is distributed under the GNU General
+Public License, version 3 or any later version (GPL-3.0-or-later). See LICENSE.
+The installed application includes its source and build instructions under
+source/. Individual files and third-party components retain their own terms.
+
+Desktop and runtime
+
+Qt 6.8.3 and Qt for Python (PySide6 and Shiboken) 6.8.3 are dynamically
+loaded components from The Qt Company and contributors. PulseBench uses
+them under LGPL version 3. See licenses/LGPL-3 and licenses/GPL-3.
+You may replace the Qt libraries in the unpacked _internal folder with
+compatible builds and reverse engineer the app to debug modifications
+to the LGPL components. Qt source archives, attribution statements and
+third-party license texts are listed in licenses/Qt-6.8.3.txt.
+https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.8.3
+https://pypi.org/project/PySide6-Essentials/6.8.3/
+https://pypi.org/project/shiboken6/6.8.3/
+
+ICU 73.2 • Unicode, Inc. and contributors. See licenses/icu-73.2.txt.
+https://github.com/unicode-org/icu/tree/release-73-2/icu4c
+
+CPython • Python Software Foundation and contributors. See licenses/CPython.txt
+and licenses/python/ for the documentation and extension component notices.
+The reference runtime uses the stripped x86_64 Linux GNU build of CPython
+3.12.16 from python-build-standalone release 20261211. Local builds may use
+a different runtime. Its dependencies and notices should be reviewed separately.
+https://github.com/python/cpython/tree/v3.12.16
+https://github.com/astral-sh/python-build-standalone/releases/tag/20261211
+
+PyInstaller • PyInstaller development team and contributors. The bootloader
+exception and terms are in licenses/PyInstaller.txt.
+https://github.com/pyinstaller/pyinstaller/tree/v6.22.3
+
+Benchmark components in the full installer
+
+Phoronix Test Suite 10.8.6 • Phoronix Media and contributors. GPL version 3.
+See benchmark/pts/COPYING, benchmark/BUILD-INFO.txt and source/patches.
+https://github.com/phoronix-test-suite/phoronix-test-suite/tree/4ec0f4a83b702a6f38f4f660fcb2a53597f8ad2a
+OpenBenchmarking.org supplies test metadata, profiles and optional references.
+https://openbenchmarking.org/
+C-Ray • Copyright 2006–2021 John Tsiombikas. GPL version 3 or later.
+See benchmark/source/c-ray-2.0.tar.gz including COPYING.
+Smallpt • Copyright 2006–2008 Kevin Beason. See benchmark/licenses/smallpt.txt
+and benchmark/source/smallpt-1.tar.gz.
+PHP 8.4.28 • The PHP Group and contributors. PHP License 3.01 and additional
+component terms. See licenses/debian/php8.4-common.txt.
+The PHP runtime, extensions and libraries come from Debian 13 packages.
+licenses/debian/matches.tsv records the binary and package checksums and
+the copyright notice for each. licenses/debian/sources.tsv identifies the
+corresponding source files. See licenses/PROVENANCE.txt for index details.
+
+Optional traffic helper
+
+The traffic helper and eBPF program carry their own GPL-2.0 notices.
+See net-accounting/ and licenses/GPL-2. The helper uses the host kernel
+and libbpf. Installing or enabling the helper is a separate optional action.
+
+External integrations and data
+
+Linux hwmon, procfs, sysfs, the PCI ID Repository (https://pci-ids.ucw.cz/),
+libdrm AMD device IDs, MangoHud, Steam, Wine/Proton, CoolerControl, OpenRGB,
+Cardwire and system monitoring tools provide optional inputs or integrations.
+These projects retain their own names, copyrights and licenses. PulseBench
+does not claim their endorsement. Hardware ID tables are read locally.
+
+The packaged licenses/INVENTORY.txt lists native binaries in this build.
+Only shipped components apply. The source tree includes reference notices
+for builds with optional features. The inventory checks file coverage and
+matching versions. It does not certify redistribution clearance.

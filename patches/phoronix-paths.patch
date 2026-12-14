@@ -1,0 +1,73 @@
+--- a/phoronix-test-suite
++++ b/phoronix-test-suite
+@@ -37,21 +37,21 @@
+ 	# macOS has problems with the readlink code
+ 	export PTS_DIR=`pwd`
+ else
+-	export PTS_DIR=$(readlink -f `dirname $0`)
++	export PTS_DIR=$(readlink -f "$(dirname "$0")")
+ fi
+ #export PTS_DIR=`pwd`
+ 
+ export PTS_MODE="CLIENT"
+ if which realpath >/dev/null 2>&1 ;
+ then
+-	export PTS_LAUNCHER=`realpath $0`
++	export PTS_LAUNCHER=$(realpath "$0")
+ else
+ 	export PTS_LAUNCHER="$PTS_DIR/phoronix-test-suite"
+ fi
+ 
+-if [ $PTS_DIR != "`pwd`" ]
++if [ "$PTS_DIR" != "$(pwd)" ]
+ then
+-	cd $PTS_DIR
++	cd "$PTS_DIR" || exit 1
+ fi
+ 
+ # Run any start-up hooks, such as to pre-seed environment variables or other non-default behaviors / customizations
+@@ -64,7 +64,7 @@
+ fi
+ 
+ # Determine PHP binary location
+-if [ ! "X$PHP_BIN" = "X" ] && [ -x $PHP_BIN ]
++if [ ! "X$PHP_BIN" = "X" ] && [ -x "$PHP_BIN" ]
+ then
+ 	export PHP_BIN=$PHP_BIN
+ elif [ -x /usr/bin/php8 ] || [ -x /usr/local/bin/php8 ] || [ -x /usr/pkg/bin/php8 ]
+@@ -298,9 +298,9 @@
+ exit 1
+ fi
+ 
+-if [ ! -f pts-core/phoronix-test-suite.php ] && [ -f `dirname $0`/pts-core/phoronix-test-suite.php ]
++if [ ! -f pts-core/phoronix-test-suite.php ] && [ -f "$(dirname "$0")/pts-core/phoronix-test-suite.php" ]
+ then
+-	cd `dirname $0`
++	cd "$(dirname "$0")" || exit 1
+ fi
+ 
+ # Ensure the user is in the correct directory
+@@ -354,8 +354,7 @@
+ # Run The Phoronix Test Suite
+ PTS_EXIT_STATUS=8
+ while [ $PTS_EXIT_STATUS -eq 8 ]; do
+-	PTS_LAUNCH_ARGS="$@"
+-	sh -c "$PTS_PREPEND_LAUNCH $PHP_BIN $PTS_DIR/pts-core/phoronix-test-suite.php $PTS_LAUNCH_ARGS"
++	"$PHP_BIN" "$PTS_DIR/pts-core/phoronix-test-suite.php" "$@"
+ 	PTS_EXIT_STATUS=$?
+ done
+ 
+--- a/pts-core/objects/client/pts_tests.php
++++ b/pts-core/objects/client/pts_tests.php
+@@ -405,9 +405,9 @@
+ 					{
+ 						if($script_name == 'install' && $no_prompts == false && $test_profile->is_root_install_required() && !phodevi::is_root())
+ 						{
+-							$sh .= ' ' . PTS_CORE_STATIC_PATH . 'root-access.sh';
++							$sh .= ' ' . escapeshellarg(PTS_CORE_STATIC_PATH . 'root-access.sh');
+ 						}
+-						$this_result = pts_client::shell_exec('cd ' .  $test_directory . (phodevi::is_windows() ? '; ' : ' && ') . $sh . ' ' . $run_file . ' ' . $pass_argument . (phodevi::is_windows() ? '' : ' 2>&1'), $extra_vars);
++						$this_result = pts_client::shell_exec('cd ' . escapeshellarg($test_directory) . (phodevi::is_windows() ? '; ' : ' && ') . $sh . ' ' . escapeshellarg($run_file) . ' ' . $pass_argument . (phodevi::is_windows() ? '' : ' 2>&1'), $extra_vars);
+ 					}
+ 				}
+ 

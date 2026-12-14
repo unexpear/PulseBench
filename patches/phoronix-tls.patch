@@ -1,0 +1,74 @@
+--- a/pts-core/objects/pts_network.php
++++ b/pts-core/objects/pts_network.php
+@@ -65,7 +65,7 @@
+ 	}
+ 	public static function can_reach_openbenchmarking_org()
+ 	{
+-		return pts_network::http_get_contents('http://openbenchmarking.org/PTS') == 'PTS';
++		return pts_network::http_get_contents('https://openbenchmarking.org/PTS') == 'PTS';
+ 	}
+ 	public static function can_reach_phoronix_net()
+ 	{
+@@ -146,8 +146,8 @@
+ 		curl_setopt($cr, CURLOPT_CONNECTTIMEOUT, self::$network_timeout);
+ 		curl_setopt($cr, CURLOPT_BUFFERSIZE, 64000);
+ 		curl_setopt($cr, CURLOPT_USERAGENT, pts_network::user_agent());
+-		curl_setopt($cr, CURLOPT_CAPATH, PTS_CORE_STATIC_PATH . 'certificates/');
+-		curl_setopt($cr, CURLOPT_SSL_VERIFYPEER, false);
++		if(($cafile = getenv('SSL_CERT_FILE')) && is_file($cafile)) { curl_setopt($cr, CURLOPT_CAINFO, $cafile); }
++		curl_setopt($cr, CURLOPT_SSL_VERIFYPEER, true);
+ 
+ 		if($download_port_number)
+ 		{
+@@ -226,8 +226,9 @@
+ 			$parameters = array();
+ 		}
+ 
+-		$parameters['ssl']['verify_peer'] = false;
+-		$parameters['ssl']['verify_peer_name'] = false;
++		$parameters['ssl']['verify_peer'] = true;
++		if(($cafile = getenv('SSL_CERT_FILE')) && is_file($cafile)) { $parameters['ssl']['cafile'] = $cafile; }
++		$parameters['ssl']['verify_peer_name'] = true;
+ 
+ 		if($proxy_address == false && $proxy_port == false && self::$network_proxy)
+ 		{
+@@ -371,7 +372,7 @@
+ 		}
+ 		else if(!PTS_IS_WEB_CLIENT)
+ 		{
+-			$server_response = pts_network::http_get_contents('http://openbenchmarking.org/PTS', false, false);
++			$server_response = pts_network::http_get_contents('https://openbenchmarking.org/PTS', false, false);
+ 
+ 			if($server_response != 'PTS')
+ 			{
+@@ -390,7 +391,7 @@
+ 						foreach(array(20, 40) as $time_to_wait)
+ 						{
+ 							sleep($time_to_wait);
+-							$server_response = pts_network::http_get_contents('http://openbenchmarking.org/PTS', false, false);
++							$server_response = pts_network::http_get_contents('https://openbenchmarking.org/PTS', false, false);
+ 							if($server_response != 'PTS' && gethostbyname('google.com') == 'google.com')
+ 							{
+ 								trigger_error('No Internet Connectivity After Wait', E_USER_WARNING);
+--- a/pts-core/objects/pts_openbenchmarking.php
++++ b/pts-core/objects/pts_openbenchmarking.php
+@@ -255,7 +255,7 @@
+ 		{
+ 			// Use HTTPS if OpenSSL is available as a check to see if HTTPS can be handled
+ 			// Using a proxy may have problems for HTTPS
+-			$host = ((extension_loaded('openssl') && getenv('NO_OPENSSL') == false && (!PTS_IS_CLIENT || !pts_network::is_proxy_setup())) ? 'https://' : 'http://') . 'openbenchmarking.org/';
++			$host = 'https://openbenchmarking.org/';
+ 			//$host = 'http://openbenchmarking.org/';
+ 		}
+ 
+--- a/pts-core/objects/client/pts_test_run_manager.php
++++ b/pts-core/objects/client/pts_test_run_manager.php
+@@ -1806,7 +1806,7 @@
+ 		{
+ 			$opts = pts_test_run_options::prompt_user_options($test_profile, null, true);
+ 		}
+-		else if($this->auto_mode == 2)
++		else if($this->auto_mode == 2 || getenv('PULSEBENCH_PROFILE_DEFAULTS') === '1')
+ 		{
+ 			$opts = pts_test_run_options::default_user_options($test_profile);
+ 		}

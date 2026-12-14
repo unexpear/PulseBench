@@ -1,0 +1,9 @@
+[Unit]
+Description=PulseBench local traffic counters for UID %i
+[Socket]
+ListenStream=/run/pulsebench-traffic-%i.sock
+SocketUser=%i
+SocketMode=0600
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
