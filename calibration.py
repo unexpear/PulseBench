@@ -89,7 +89,7 @@ SCOPES=('All sensors','Network','CPU, GPU and memory','Fans','Temperatures','Sto
 
 def category(key):
     if key.endswith(' °C'):return 'Temperatures'
-    if key.endswith((' RPM',' PWM %','Thermal demand %')):return 'Fans'
+    if key.endswith((' RPM',' PWM %',' auto start %','Thermal demand %')):return 'Fans'
     if key.startswith(('Wi-Fi [','Ethernet [','Session ')):return 'Network'
     if key.startswith(('CPU ','GPU ','RAM ','Swap ')) and not key.endswith(' W'):return 'CPU, GPU and memory'
     return 'Storage and power'

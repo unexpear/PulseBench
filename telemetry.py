@@ -354,7 +354,8 @@ class Sensors:
         from hardware_profiles import assigned
         roles=assigned(self.mapping.get('roles',{}))
         self.channels={}
-        higher=False
+        case_channel=None
+        full_mode=False
         for h in hwmon_sources(self.root,graphics):
             gpu=next((p for p in graphics if h.device==p or p in h.node.parents),None)
             if gpu in sleeping:continue
@@ -388,13 +389,25 @@ class Sensors:
                 elif channel.startswith('fan'):
                     value=num(h.node/f'{channel}_input')
                     if value is not None and value>=0:put(out,what+' RPM',value)
-                    from fan_pwm import CASE
+                    from fan_pwm import CASE,auto_key
                     self.channels[what]=channel
-                    raw=num(h.node/('pwm'+channel[3:]))
+                    pwm='pwm'+channel[3:]
+                    raw=num(h.node/pwm)
                     if raw is not None and 0<=raw<=255 and raw.is_integer():
                         key=roles.get(what,f'{prefix} {channel} PWM %')
+                        it8696=h.chip.split('_',1)[0]=='it8696'
+                        mode=num(h.node/(pwm+'_enable')) if it8696 or key==CASE else None
+                        if it8696:
+                            # This chip shares the manual duty register with
+                            # auto_start. Firmware does not expose live duty.
+                            if mode==2 and raw==num(h.node/(pwm+'_auto_start')):
+                                key=auto_key(key)
+                            elif mode!=1 and not (mode==0 and raw==255):
+                                continue
                         put(out,key,raw*100/255)
-                        if key==CASE:higher=num(h.node/('pwm'+channel[3:]+'_enable'))==1
+                        if key==CASE:
+                            full_mode=it8696 and mode==0 and raw==255
+                            if mode==1 or full_mode:case_channel=channel
                 elif channel.startswith('power'):
                     value=num(h.node/f'{channel}_average',1e6)
                     kind='average'
@@ -402,31 +415,59 @@ class Sensors:
                         value=num(h.node/f'{channel}_input',1e6);kind='input'
                     if value is not None and value>=0:put(out,what+f' {kind} W',value)
 
-        if higher and self.root==Path('/'):
+        if case_channel and self.root==Path('/'):
             from fan_pwm import add_demand
-            add_demand(out,self.mapping)
+            add_demand(out,self.mapping,channel=case_channel,full_mode=full_mode)
 
     def power(self, out, mono):
+        """Average package watts from cumulative microjoules, once per socket."""
+        def counter(path):
+            raw=txt(path)
+            if re.fullmatch(r'[0-9]{1,20}',raw) and int(raw)<2**64:
+                return int(raw)
+
         previous=self.energy_last
         self.energy_last={}
-        seen=set()
+        packages={}
+        # Prefer readable powercap counters. Aliases and secondary RAPL
+        # interfaces can expose the same package more than once.
         for node in sorted(self.powercap.glob('*rapl:*')):
             canonical=target(self.root/'sys',node)
-            name=txt(node/'name')
-            if canonical is None or canonical in seen or not name.startswith('package'):continue
-            seen.add(canonical)
-            energy=num(node/'energy_uj')
-            if energy is None or energy<0:continue
-            self.energy_last[canonical]=mono,energy
-            old=previous.get(canonical)
-            if old and 0<mono-old[0]<=self.period*2:
-                delta=energy-old[1]
-                if delta<0:
-                    max_range=num(node/'max_energy_range_uj')
-                    if max_range:delta+=max_range
-                if delta>=0:
-                    key=f'CPU {name} [{device_id(self.root/"sys",canonical)}] average W'
-                    put(out,key,delta/1e6/(mono-old[0]))
+            if canonical is None:continue
+            name=txt(canonical/'name')
+            if not name.startswith('package'):continue
+            energy=counter(canonical/'energy_uj')
+            if energy is None:continue
+            key=f'CPU {name} [{device_id(self.root/"sys",canonical)}] average W'
+            packages.setdefault(name,(canonical/'energy_uj',energy,key))
+
+        # zenergy already accumulates wraps. Only Esocket counters represent a
+        # whole package. Never add individual Ecore readings to the total.
+        for hw in hwmon_sources(self.root,()):
+            if hw.chip!='zenergy':continue
+            for label in sorted(hw.node.glob('energy[0-9]*_label')):
+                match=re.fullmatch(r'Esocket([0-9]{1,6})',txt(label))
+                if not match:continue
+                name='package-'+str(int(match[1]))
+                if name in packages:continue
+                path=label.with_name(label.name.removesuffix('_label')+'_input')
+                energy=counter(path)
+                if energy is not None:
+                    packages[name]=path,energy,f'CPU {name} [zenergy] average W'
+
+        for name,(path,energy,key) in packages.items():
+            # Switching drivers, re-enumeration and missed reads require a
+            # new baseline. Counters from distinct sources have different zeros.
+            self.energy_last[name,path]=mono,energy
+            old=previous.get((name,path))
+            if old is None or not 0<mono-old[0]<=self.period*2:continue
+            delta=energy-old[1]
+            if delta<0:
+                if path.name!='energy_uj':continue
+                limit=counter(path.parent/'max_energy_range_uj')
+                if not limit or not energy<limit/2<=old[1]<=limit:continue
+                delta+=limit
+            put(out,key,delta/1e6/(mono-old[0]))
 
 
 def connect(path):
@@ -478,6 +519,22 @@ def background_filter(db):
     tables={n for n, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     guards=[]
     params=[]
+    if 'game_pins' in tables:
+        guards.append('NOT EXISTS (SELECT 1 FROM game_pins WHERE samples.ts BETWEEN first AND last)')
+        if 'process_context' in tables:
+            # A network interval covering a peak can be owned by the sensor
+            # sample just outside the game's display range. Use indexed edge
+            # scans, independent of the number of background samples.
+            from app_traffic import MAX_INTERVAL,MAX_SCAN_DELAY
+            guards.append('''samples.ts NOT IN (
+                SELECT p.stamp FROM game_pins g CROSS JOIN process_context p
+                WHERE p.stamp>=g.start-? AND p.stamp<g.start
+                UNION ALL
+                SELECT p.stamp FROM game_pins g CROSS JOIN process_context p
+                WHERE p.stamp>=g.stop AND p.stamp<=g.stop+?
+                  AND CASE WHEN json_valid(p.data) THEN json_extract(p.data,'$.since')<g.stop END
+            )''')
+            params.extend([MAX_SCAN_DELAY,MAX_INTERVAL+.01])
     if 'captures' in tables:
         guards.append("""NOT EXISTS (SELECT 1 FROM captures WHERE start <= samples.ts
                        AND (end IS NULL OR end >= samples.ts))""")
@@ -536,6 +593,8 @@ def prepare(path):
         db.execute('CREATE TABLE IF NOT EXISTS cadence(ts REAL PRIMARY KEY,seconds INTEGER NOT NULL)')
         import auto_frames
         auto_frames.install(db)
+        import game_protection
+        game_protection.install(db)
         from process_context import install
         install(db)
         # Never trim an existing oversized database just because the default changed.

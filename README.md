@@ -1,12 +1,20 @@
-# PulseBench 0.7.8 · Public beta
+# PulseBench 0.7.9 · Public beta
 
-[**Download the Linux x86-64 installer (64 MiB)**](https://github.com/unexpear/PulseBench/releases/download/v0.7.8/PulseBench-0.7.8-Linux-x86_64.zip) · [Release notes](https://github.com/unexpear/PulseBench/releases/tag/v0.7.8) · [SHA-256](https://github.com/unexpear/PulseBench/releases/download/v0.7.8/PulseBench-0.7.8-Linux-x86_64.zip.sha256)
+[**Download the Linux x86-64 installer**](https://github.com/unexpear/PulseBench/releases/download/v0.7.9/PulseBench-0.7.9-Linux-x86_64.zip) · [Release notes](https://github.com/unexpear/PulseBench/releases/tag/v0.7.9) · [SHA-256](https://github.com/unexpear/PulseBench/releases/download/v0.7.9/PulseBench-0.7.9-Linux-x86_64.zip.sha256)
 
 PulseBench records Linux PC performance locally. When a game stutters, line up the slow frame with CPU and GPU clocks, memory use, temperatures, fan speeds and network traffic.
 
 **No account required. Monitor only by default.** Setup leaves your fan curves alone. Sending a curve to CoolerControl requires a separate review and confirmation.
 
 [Install PulseBench](#install-and-start-recording) · [Record a game](#record-a-game) · [Optional features](#optional-features) · [Report a bug](https://github.com/unexpear/PulseBench/issues/new/choose)
+
+## Keeping a game session
+
+Open **Gaming** and select a game to check its protection. A protected session keeps its frames, sensor readings and linked traffic through automatic cleanup and **Clear background history**. You can release protection for an individual game after reviewing the warning. Under **Settings → Storage**, choose whether new sessions receive protection automatically.
+
+Protection starts enabled on fresh installations. On the first upgrade, PulseBench protects retained games and future sessions unless you already chose an age-based expiration rule. Protected data can exceed the size target. Back up your history before upgrading. Older versions do not understand protection.
+
+**New in 0.7.9** · Alerts check readings saved between screen updates. Game reports use aligned traffic intervals and consistent slow-frame thresholds. **Hardware & cooling** shows how much comparable high-load data is available. Some AMD systems can now report package power through a readable zenergy counter. Firmware-controlled fans with a fixed startup setting show their measured RPM separately.
 
 ## Screenshots
 
@@ -26,7 +34,7 @@ PulseBench records Linux PC performance locally. When a game stutters, line up t
 
 Use a **64-bit Intel or AMD Linux desktop**. We tested on Bazzite KDE and in an isolated environment with Debian 13 libraries. Other Linux desktops and sensor chips need more testing. See [desktop dependencies](BUILD.md#prerequisites) if the app won't open.
 
-1. Download `PulseBench-0.7.8-Linux-x86_64.zip` using the link above. GitHub's **Code → Download ZIP** contains the source code only.
+1. Download `PulseBench-0.7.9-Linux-x86_64.zip` using the link above. GitHub's **Code → Download ZIP** contains the source code only.
 2. Extract the ZIP. If upgrading, quit the existing recorder from its tray menu.
 3. Open **Install-PulseBench** as your regular desktop user. If your file manager asks, mark the file executable under **Properties → Permissions**. In a terminal opened in the extracted folder, you can also run `chmod +x Install-PulseBench` followed by `./Install-PulseBench`.
 4. Review **Start recording when I log in**, then click **Install and open**. The basic installation needs no administrator password.
@@ -41,10 +49,10 @@ To stop recording, use **Pause recording** on the Timeline or **Quit PulseBench*
 Save the ZIP and its linked SHA-256 file in the same directory. Run the following in that directory before extracting.
 
 ```sh
-sha256sum -c PulseBench-0.7.8-Linux-x86_64.zip.sha256
+sha256sum -c PulseBench-0.7.9-Linux-x86_64.zip.sha256
 ```
 
-Expect `PulseBench-0.7.8-Linux-x86_64.zip: OK`. If verification fails, do not run the installer.
+Expect `PulseBench-0.7.9-Linux-x86_64.zip: OK`. If verification fails, do not run the installer.
 
 </details>
 
@@ -87,7 +95,7 @@ The helper and catalog tests skip when the optional assets are absent. For relea
 
 [Open a beta issue](https://github.com/unexpear/PulseBench/issues/new/choose) and include your distro, desktop session, PulseBench version, installation method, steps and expected result. Redact usernames, paths, account IDs and device identifiers. Keep raw history, Steam files, controller configuration and private logs off public issues. HTML reports include game titles, times, readings and findings.
 
-See [usage notes](README-078.txt) for graph controls, recording privacy and troubleshooting. Read the [contribution guide](CONTRIBUTING.md) before submitting a patch or a screenshot.
+See [usage notes](USAGE.txt) for graph controls, recording privacy and troubleshooting. Read the [contribution guide](CONTRIBUTING.md) before submitting a patch or a screenshot.
 
 ## License
 

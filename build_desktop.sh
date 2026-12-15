@@ -51,7 +51,7 @@ if (( helper )); then
     mkdir -p "$app/net-accounting"
     cp net-accounting/{traffic,traffic.bpf.o,traffic.c,traffic.bpf.c,pulsebench-traffic@.service,pulsebench-traffic@.socket,build.sh} "$app/net-accounting/"
 fi
-cp README-078.txt "$app/README.txt"
+cp USAGE.txt "$app/README.txt"
 cp LICENSE LICENSES.txt "$app/"
 # Limit the export to reviewed files, including the native Steam launcher.
 "$py" - "$app/source" <<'PYTHON'
@@ -61,7 +61,7 @@ root = Path.cwd()
 out = Path(sys.argv[1])
 names = set(Path('sources.txt').read_text().splitlines())
 required = {'LICENSE', 'sources.txt', 'README.md', 'BUILD.md', 'pulsebench-game',
-            'pack_release_078.sh', 'build_desktop.sh', 'portable_runtime.py', 'LICENSES.txt'}
+            'pack_release.sh', 'build_desktop.sh', 'portable_runtime.py', 'LICENSES.txt'}
 if missing := required - names:
     raise SystemExit(f'Missing source entries: {sorted(missing)}')
 for name in sorted(names):

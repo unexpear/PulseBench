@@ -28,7 +28,7 @@ def belongs(group,key):
     if group==0:return is_cpu_temperature(key)
     if group==1:return key in ('CPU usage %','RAM used %','RAM used GiB')
     if group==2:return key.startswith('GPU ') and key.endswith((' usage %',' VRAM used GiB',' VRAM used %',' VRAM total GiB',' °C',' RPM',' fan speed %',' W'))
-    if group==PWM_GROUP:return key.endswith(' PWM %') or key==fan_pwm.HEAT
+    if group==PWM_GROUP:return key.endswith((' PWM %',fan_pwm.AUTO_SUFFIX)) or key==fan_pwm.HEAT
     if group==3:return key.endswith(' RPM')
     if group==4:return not key.startswith(('Wi-Fi [','Ethernet [')) and key.endswith((' MiB/s',' drive °C',' busy %'))
     if group==5:return key.endswith(' °C') and not is_cpu_temperature(key) and not key.startswith('GPU ') and not key.endswith(' drive °C')
@@ -51,6 +51,9 @@ def default_series(group,available,rows=()):
     if group==3:return default_fans(available,rows,limit=5)
     keys=sorted((k for k in available if belongs(group,k)),key=natural)
     if group==PWM_GROUP:
+        # Fixed startup settings are selectable for inspection, never
+        # default lines alongside changing duty and thermal demand.
+        keys=[k for k in keys if not k.endswith(fan_pwm.AUTO_SUFFIX)]
         preferred=[k for k in fan_pwm.KEYS if k in available]
         roles=[k for k in keys if k.startswith(('CPU fan','GPU fan','Case fan','Radiator fan','Pump fan')) and k not in preferred]
         return (preferred+roles)[:8] if preferred or roles else keys[:6]
@@ -60,6 +63,13 @@ def default_series(group,available,rows=()):
     if group==0:
         # Prefer clearly labeled package readings; otherwise use detected CPU temperatures.
         keys.sort(key=lambda k:not any(t in k.casefold() for t in ('tctl','package')))
+        # CoolerControl's demand temperature copies the mapped CPU sensor.
+        # Only hide that alias, never two independent sensors that happen to agree.
+        alias='CPU demand °C'
+        if alias in keys and len(keys)>1:
+            if any(all(k in d and d[k]==d[alias] for _,d in rows if alias in d)
+                   for k in keys if k!=alias):
+                keys.remove(alias)
         return keys[:3]
     if group==8:
         fps=[k for k in (AVG_KEY,FPS_KEY,FRAME_KEY) if k in available]

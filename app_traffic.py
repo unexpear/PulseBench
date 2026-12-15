@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Optional local accounting. Only interval totals and app labels leave this module."""
 from pathlib import Path
+import json
+import math
 import os
 import re
 import socket
@@ -100,23 +102,72 @@ class Traffic:
         return {'network_protocols':rows[:128],'network_seconds':round(elapsed,3) if ready else None,
                 'network_partial':unknown or len(rows)>128 or len(current)>=LIMIT}
 
+# Tracker accepts up to two 20 s periods. The sensor snapshot precedes
+# collection. Long or inconsistent delays cannot be paired reliably.
+MAX_INTERVAL=40
+MAX_SCAN_DELAY=.5
+
+def interval_bounds(stamp,data):
+    """Return tracker-clock bounds (open start, closed end) without rewriting history."""
+    def valid(v):return type(v) in (int,float) and math.isfinite(v)
+    since=data.get('since')
+    seconds=data.get('network_seconds')
+    if not valid(since) or not valid(stamp):return
+    if seconds is None:
+        if not data.get('tcp_only'):return
+        # Old TCP fallback rows have no measured duration.
+        end=data.get('until',stamp)
+    else:
+        if not valid(seconds) or not .5<=seconds<=MAX_INTERVAL:return
+        # Older rows kept the true start and elapsed time rounded to milliseconds.
+        end=data.get('until',since+seconds)
+        if not valid(end) or abs(end-since-seconds)>.0025:return
+    if not valid(end) or not 0<end-since<=MAX_INTERVAL+.002:return
+    if not -.001<=end-stamp<=MAX_SCAN_DELAY or end>time.time()+.001:return
+    return since,end
+
+def recorded_intervals(db,start,end):
+    """Read overlapping intervals, including those crossing the window edges."""
+    query='SELECT stamp,data FROM process_context WHERE stamp BETWEEN ? AND ? ORDER BY stamp'
+    pending=None
+    for stamp,raw in db.execute(query,(start-MAX_SCAN_DELAY,end+MAX_INTERVAL+.01)):
+        try:
+            data=json.loads(raw)
+            if not isinstance(data,dict):continue
+            bounds=interval_bounds(stamp,data)
+        except (ValueError,TypeError,OverflowError):continue
+        if not bounds:continue
+        since,until=bounds
+        if pending:
+            left,right,previous=pending
+            # The next scan retained the exact previous tracker timestamp.
+            # Resolve only rounding at a shared boundary. Never bridge a gap.
+            if 'until' not in previous and abs(since-right)<=.000501:right=since
+            if right>=start and left<end:yield right,left,previous
+            if since<right:
+                pending=None
+                continue
+        pending=since,until,data
+    if pending:
+        left,right,previous=pending
+        if right>=start and left<end:yield right,left,previous
+
 def range_lines(db,start,end):
-    import json
     totals=Counter()
     seconds=0
     partial=False
-    for (raw,) in db.execute('SELECT data FROM process_context WHERE stamp>? AND stamp<=?',(start,end)):
-        try:data=json.loads(raw)
-        except ValueError:continue
-        if not isinstance(data,dict) or not data.get('network_seconds') or (data.get('since') or 0)<start:continue
+    for until,since,data in recorded_intervals(db,start,end):
+        if not data.get('network_seconds') or since<start or until>end:continue
+        if data.get('network_partial'):
+            partial=True
+            continue
         seconds+=data['network_seconds']
-        partial|=bool(data.get('network_partial'))
         for name,proto,rx,tx in data['network_protocols']:
             totals[name,proto,'RX']+=rx
             totals[name,proto,'TX']+=tx
     lines=[f'{seconds:,.1f} seconds counted in a {end-start:,.1f} second view.',
            'Only whole intervals with UDP + TCP monitoring are included. Local traffic counts too.']
-    if partial:lines.append('Some intervals have incomplete attribution.')
+    if partial:lines.append('Intervals with incomplete attribution were excluded.')
     if not seconds:lines.append('No complete intervals. Widen the view or check Network only and the helper.')
     elif not totals:lines.append('No attributed traffic.')
     for n,p in sorted({(n,p) for n,p,d in totals},key=lambda x:(-totals[*x,'RX']-totals[*x,'TX'],x)):

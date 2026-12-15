@@ -9,8 +9,12 @@ from PySide6.QtWidgets import (QWizard,QWizardPage,QVBoxLayout,QLabel,QPlainText
     QTableWidget,QTableWidgetItem,QHeaderView,QComboBox,QFormLayout,QMessageBox,QCheckBox)
 from telemetry import Sensors,hardware_report
 from hardware_profiles import ROLES,activate,load
-from fan_pwm import discover,config_paths
+from fan_pwm import discover,config_paths,auto_key,AUTO_SUFFIX
 from cooling_sync import load_policy,MONITOR
+
+
+AUTO_HINT=('For channels marked Auto, firmware controls fan speed. Linux reports the start setting only. '
+           'Live PWM is unavailable. A relay reading this setting gets a fixed value even as RPM changes.')
 
 
 def compatibility(sensor,values,mixes):
@@ -22,7 +26,9 @@ def compatibility(sensor,values,mixes):
               'No readable temperature. Check the driver and sleeping devices.')
     check('Memory','RAM used %' in values,'Linux memory counters unavailable.')
     check('Fan speed',any(k.endswith(' RPM') for k in values),'No RPM input. Check the motherboard monitoring driver.')
-    check('Fan duty',any(k.endswith(' PWM %') for k in values),'No readable PWM input. RPM alone cannot establish duty.')
+    check('Fan duty',any(k.endswith(' PWM %') for k in values),'No readable PWM duty. RPM alone cannot establish duty.')
+    if any(k.endswith(AUTO_SUFFIX) for k in values):
+        lines.append(AUTO_HINT)
     from telemetry import gpu_devices,pci_identity,gpu_display,txt
     sys=sensor.root/'sys'
     for gpu in gpu_devices(sensor.root):
@@ -40,7 +46,7 @@ def compatibility(sensor,values,mixes):
     lines.append('')
     check('CoolerControl',any(file_detected(p) for p in config_paths()) or shutil.which('coolercontrold'),
           'No local configuration or daemon found. Linux sensors still work.')
-    lines.append(f'Compatible Higher PWM assignments · {len(mixes)}. Analysis requires fresh CPU and GPU duty files.')
+    lines.append(f'Compatible Higher PWM assignments · {len(mixes)}. Analysis requires fresh CPU and GPU relay files.')
     check('MangoHud',shutil.which('mangohud'),'No native launcher found. Automatic game recording requires MangoHud and game launch setup.')
     from cooling_sync import PORT
     lines.append(f'CoolerControl loopback port · {PORT}. For live channel discovery use Cooling → CoolerControl with local reads enabled.')
@@ -87,10 +93,14 @@ class Setup(QWizard):
             hint=header_name(key.split()[0],channel)
             name=(hint+' · ' if hint else '')+key
             prefix=key.split(' '+channel)[0]
-            duty=values.get(prefix+' '+channel+' PWM %')
-            for j,text in enumerate((name,str(values.get(key+' RPM','—')),f'{duty:.1f}%' if duty is not None else '—')):
+            duty_key=prefix+' '+channel+' PWM %'
+            duty=values.get(duty_key)
+            start=values.get(auto_key(duty_key))
+            pwm=f'{duty:.1f}%' if duty is not None else '—'
+            if start is not None:pwm=f'Auto · start {start:.1f}%'
+            for j,text in enumerate((name,str(values.get(key+' RPM','—')),pwm)):
                 item=QTableWidgetItem(text)
-                item.setToolTip(text)
+                item.setToolTip(AUTO_HINT if j==2 and start is not None else text)
                 table.setItem(i,j,item)
             box=QComboBox()
             box.addItems(ROLES)

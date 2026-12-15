@@ -10,14 +10,12 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox,QComboBox,QFileDialog,QHBoxLayout,QLabel,QMessageBox,
     QProgressBar,QPushButton,QVBoxLayout,QWidget)
 from quick_tests import probe_path,PROBES,run_probe,describe as probe_result
-from benchmarks import bundle_dir,PROFILES,REV,run
+from benchmarks import bundle_dir,PROFILES,REV,COMPARABLE,run
 from catalog_ui import Catalog,Compare,ManageTests
 from openbench import run_context, xml_file
 from telemetry import PERIOD,iter_history
 from fanplan import confirm_tag,curve_text
 from tempstats_ui import TemperatureSummary
-
-COMPARABLE = ("Complete", "Results saved")
 
 def create_run_schema(db):
     db.execute('''CREATE TABLE IF NOT EXISTS benchmark_runs (

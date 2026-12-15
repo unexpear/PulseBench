@@ -2,7 +2,8 @@
 import temp_units as tu
 """Local preferences, recording tools and opt-in temperature alerts."""
 import sample_codec
-import sqlite3,json,shutil
+import sqlite3,json,shutil,time
+import game_protection
 from chart_time import stamp_text
 from timeline_views import short_label
 
@@ -186,7 +187,10 @@ class Settings(QWidget):
         self.cap.toggled.connect(self.show_budget)
         self.mib.valueChanged.connect(self.show_budget)
         note(storage,'Sensor readings use automatic lossless delta encoding and bit packing. Turn off both rules for unlimited history.')
-        note(storage,'Either rule can remove the oldest background samples. Saved captures, benchmark traces and the latest live reading stay protected during size cleanup, even above the limit. Temporary files, exports and downloads are separate.')
+        self.protect_games=QCheckBox('Protect new game sessions automatically')
+        self.protect_games.setChecked(game_protection.automatic(window.db))
+        storage.addWidget(self.protect_games)
+        note(storage,'Change existing protection in Gaming. Protected games, saved captures and benchmark traces can exceed the target. Cleanup can delete unprotected games and app history. Temporary files, exports and downloads are separate.')
         self.reclaim=QPushButton('Reclaim unused space…')
         self.reclaim.clicked.connect(self.compact)
         storage.addWidget(self.reclaim,0,Qt.AlignLeft)
@@ -346,7 +350,7 @@ class Settings(QWidget):
                 buttons.addWidget(btn)
                 btn.setMinimumHeight(btn.sizeHint().height())
                 btn.show()
-        status,enabled,_=sa.helper_status()
+        status,enabled=state['helper'].text,state['helper'].enabled
         helper_actions=[]
         if enabled:helper_actions.append(('Revoke helper…',sa.revoke_helper))
         if state['udp']:helper_actions.append(('Verify helper…',sa.install_helper))
@@ -355,16 +359,11 @@ class Settings(QWidget):
             except OSError as exc:problem=str(exc)
             if problem:status+=' · '+problem
             else:helper_actions.append(('Enable helper…',sa.install_helper))
-        if state['udp']:
-            from datetime import datetime
-            last=guided.last_interval(w.db)
-            if last:
-                try:status+=' · Last complete interval '+datetime.fromtimestamp(last).strftime('%b %d, %H:%M:%S')
-                except (ValueError,OverflowError,OSError):pass
-            else:status+=' · No recent complete intervals'
         show('helper',status+'. Admin required to enable or revoke.',*helper_actions)
         mode=policy(w.db)[0]
-        scope={OFF:'Off · no app history', 'network':'Network only','captures':'Captures and benchmarks only','all':'All recordings'}
+        retained=w.db.execute('SELECT 1 FROM process_context LIMIT 1').fetchone()
+        scope={OFF:'Recording off · '+('previous history retained' if retained else 'no previous app history'),
+               'network':'Network only','captures':'Captures and benchmarks only','all':'All recordings'}
         show('traffic',scope.get(mode,mode),('Choose scope…',lambda p,w:self.process_settings()),
              ('Enable traffic…',sa.local_network) if mode==OFF else ('Stop recording apps…',sa.stop_logging))
         access=[('Permissions…',lambda p,w:CoolingSettings(w).exec())]
@@ -396,6 +395,7 @@ class Settings(QWidget):
                 actions.append(('Configure games…',guided.configure))
         if linked or on:actions.append(('Disconnect games…',guided.remove_launchers))
         show('games',(problem or 'Native Steam detected')+
+            (' · '+state['game_summary'] if state['game_summary'] else '')+
             (' · MangoHud detected' if guided.mango() else ' · MangoHud missing (admin)')+
             (' · logging on' if on else ' · logging off')+(' · launcher missing or disconnected' if not linked else ''),*actions)
         login=w.startup.isChecked()
@@ -439,6 +439,7 @@ class Settings(QWidget):
         self.load(PREFERENCES)
         self.cap.setChecked(True)
         self.mib.setValue(DEFAULT_LIMIT)
+        self.protect_games.setChecked(True)
         self.interval.setCurrentIndex(self.interval.findData(PERIOD))
         self.tray_start.setChecked(True)
         self.tray_close.setChecked(True)
@@ -453,8 +454,15 @@ class Settings(QWidget):
         self.w.ram_timer.setInterval(period*1000)
         self.w.refresh_ram()
 
+    def interval_allowed(self,period):
+        if period!=self.w.period and (self.w.bench.busy() or self.w.capture.active):
+            self.status.setText('Finish the current capture or benchmark before changing the recording interval. No settings changed.')
+            return False
+        return True
+
     def apply_calibration(self,period):
         # Do not apply other pending edits or run retention cleanup here.
+        if not self.interval_allowed(period):return False
         try:
             with self.w.db:set_recording_period(self.w.db,period)
         except sqlite3.Error as exc:
@@ -471,17 +479,29 @@ class Settings(QWidget):
         old=getattr(self,'limits',{})
         if old!=limits:
             self.triggered={name for name in self.triggered if name in limits and old.get(name)==limits[name]}
-            if self.w.collector:self.last_stamp=self.w.collector.last_saved
+            if self.w.collector:
+                self.last_stamp=self.w.collector.last_saved
+                if self.last_stamp is None:
+                    self.last_stamp=self.w.db.execute('SELECT MAX(ts) FROM samples').fetchone()[0]
         self.limits=limits
         if self.w.tray:
             self.w.session_hint.setText('Closing this window keeps recording in the tray.' if self.keep_running else 'Closing this window quits PulseBench.')
 
     def check_alerts(self,stamp):
         if stamp is None or stamp==self.last_stamp or not self.limits:return
-        row=self.w.db.execute('SELECT payload FROM samples WHERE ts=?',(stamp,)).fetchone()
-        if not row:return
+        # A delayed GUI refresh can cover multiple samples. Preserve both
+        # crossings and rearming in timestamp order, with bounded work per tick.
+        previous=self.last_stamp
+        if previous is None:previous=float('-inf')
+        if stamp<previous:previous=stamp-0.000001
+        rows=self.w.db.execute('SELECT ts,payload FROM samples WHERE ts>? AND ts<=? ORDER BY ts LIMIT 128',
+                               (previous,stamp)).fetchall()
+        for ts,raw in rows:
+            self.alert_sample(ts,sample_codec.decode(self.w.db,raw))
+        if len(rows)<128:self.last_stamp=stamp
+
+    def alert_sample(self,stamp,values):
         self.last_stamp=stamp
-        values=sample_codec.decode(self.w.db,row[0])
         notices=[]
         for group,limit in self.limits.items():
             readings=[(v,k) for k,v in values.items() if temperature_group(k)==group]
@@ -556,6 +576,8 @@ class Settings(QWidget):
             free=shutil.disk_usage(self.w.data_base).free
             cap=size_limit(self.w.db)
             info=f'In use {used/MIB:.1f} MiB   ·   Allocated {size/MIB:.1f} MiB   ·   {free/2**30:.1f} GiB free on drive'
+            protected=self.w.db.execute('SELECT count(*) FROM game_pins').fetchone()[0]
+            info+=f'\nProtected game sessions · {protected:,}'
             if cap and used>cap*MIB:
                 info+='\nAbove the saved limit. Protected data stays and can continue to grow.'
             self.usage.setText(info)
@@ -620,6 +642,7 @@ class Settings(QWidget):
         self.span.setCurrentIndex(self.span.findData(prefs['default_minutes']))
 
     def apply(self):
+        if not self.interval_allowed(self.interval.currentData()):return
         old=self.w.prefs['retention_days']
         days=self.days.value() if self.auto.isChecked() else 0
         old_cap=size_limit(self.w.db)
@@ -628,16 +651,20 @@ class Settings(QWidget):
         rules=[]
         if days:rules.append(f'older than {days} days')
         if cap:rules.append(f'above {cap:,} MiB')
-        if shorten and QMessageBox.question(
-            self,'Apply cleanup limits?',f'Permanently remove the oldest background samples as needed ({" or ".join(rules)})? Cleanup can start immediately. Saved captures and benchmark traces stay protected.',
-            QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)!=QMessageBox.Yes:
-            return
+        if shorten:
+            cutoff=None if cap and (not old_cap or cap<old_cap) else time.time()-days*86400
+            if not self.confirm_cleanup('Apply cleanup limits?',
+                    f'Permanently remove the oldest background samples as needed ({" or ".join(rules)})? '
+                    'Cleanup can start immediately. Counts show eligible records, some of which may fit the limit.',cutoff):return
+            if not self.interval_allowed(self.interval.currentData()):return
         prefs={'retention_days':days,'cpu_reference':self.cpu.value(),
                'spike_sensitivity':self.spikes.currentData(),'default_minutes':self.span.currentData()}
         try:
             with self.w.db:
                 set_preferences(self.w.db,prefs)
                 set_size_limit(self.w.db,cap)
+                self.w.db.execute("INSERT OR REPLACE INTO preferences VALUES('protect_games',?)",
+                                  (int(self.protect_games.isChecked()),))
                 set_recording_period(self.w.db,self.interval.currentData())
                 options={'tray_start':int(self.tray_start.isChecked()),'tray_close':int(self.tray_close.isChecked())}
                 options.update({'alert/'+name:box.value() for name,box in self.thresholds.items()})
@@ -654,14 +681,20 @@ class Settings(QWidget):
         summary=' or '.join(rules) if rules else 'off'
         self.status.setText(f'Settings saved. Automatic cleanup: {summary}.{note}')
 
+    def confirm_cleanup(self,title,text,cutoff=None):
+        try:preview=game_protection.warning(self.w.db,cutoff)
+        except sqlite3.Error as exc:
+            self.status.setText(f'Cleanup preview failed. No changes made. {exc}')
+            return False
+        return QMessageBox.question(self,title,text+'\n\n'+preview,
+            QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)==QMessageBox.Yes
+
     def clear_history(self):
-        if QMessageBox.question(
-            self,'Clear background history?','Permanently remove ordinary background snapshots? Saved captures and benchmark traces will stay. Recording will continue if it is on.',
-            QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)!=QMessageBox.Yes:
-            return
+        if not self.confirm_cleanup('Clear background history?',
+            'Permanently remove ordinary background snapshots? Recording will continue if it is on.'):return
         try:
             with self.w.db: removed=prune(self.w.db,clear=True)
         except sqlite3.Error as err:
             QMessageBox.warning(self,'History not cleared',str(err));return
         self.update_folder()
-        self.w.refresh(True);self.status.setText(f'Removed {removed:,} background snapshots. Saved sessions kept.')
+        self.w.refresh(True);self.status.setText(f'Removed {removed:,} background snapshots and their linked records. Protected history kept.')

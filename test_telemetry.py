@@ -11,6 +11,71 @@ class Telemetry(unittest.TestCase):
         self.root=Path(self.tmp.name)
     def write(self, name, content):
         p=self.root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(str(content))
+
+    def test_socket_power_fallback_per_package(self):
+        hw='sys/class/hwmon/hwmon7/'
+        rapl='sys/class/powercap/intel-rapl:0/'
+        self.write(hw+'name','zenergy')
+        self.write(rapl+'name','package-0')
+        self.write('sys/class/powercap/intel-rapl:1/name','package-1')
+        s=Sensors(self.root,period=1)
+        def sample(t):
+            # The second package has no readable RAPL counter. It has two
+            # labels for the same socket and a much larger per-core reading.
+            for i,label in enumerate(['Ecore000','Esocket0','Esocket01','Esocket1'],1):
+                self.write(hw+f'energy{i}_label',label)
+                self.write(hw+f'energy{i}_input',int(t*1_000_000*(400 if i==1 else 65)))
+            self.write(rapl+'energy_uj',int(t*42_000_000))
+            return s.sample(t)
+        self.assertFalse(sample(1))
+        power=sample(1.5)
+        self.assertEqual(len(power),2)
+        self.assertEqual(power['CPU package-1 [zenergy] average W'],65)
+        self.assertEqual(next(v for k,v in power.items() if k.startswith('CPU package-0 [')),42)
+        self.assertNotIn('CPU package-0 [zenergy] average W',power)
+        # Losing RAPL must not subtract one driver's baseline from another.
+        (self.root/(rapl+'energy_uj')).unlink()
+        self.assertEqual(s.sample(2),{'CPU package-1 [zenergy] average W':0})
+        self.write(hw+'energy2_input',162_500_000)
+        self.assertEqual(s.sample(3)['CPU package-0 [zenergy] average W'],65)
+
+    def test_socket_energy_gaps_resets_and_bad_units(self):
+        hw='sys/class/hwmon/hwmon0/'
+        self.write(hw+'name','zenergy')
+        self.write(hw+'energy1_label','Esocket0')
+        s=Sensors(self.root,period=1)
+        def sample(t,value):
+            self.write(hw+'energy1_input',value)
+            out={}
+            s.power(out,t)
+            return list(out.values())
+        self.assertEqual(sample(10,8_000_000),[])
+        self.assertEqual(sample(11,130_000_000),[122])
+        self.assertEqual(sample(12,1_000_000),[])  # reset
+        self.assertEqual(sample(13,31_000_000),[30])
+        self.assertEqual(sample(13,32_000_000),[])
+        self.assertEqual(sample(12,33_000_000),[])
+        self.assertEqual(sample(18,36_000_000),[])
+        for invalid in ('NaN','1.2','1 J',-1,2**64):
+            self.assertEqual(sample(19,invalid),[])
+            self.assertEqual(sample(20,50_000_000),[])
+        self.write(hw+'name','other')
+        self.assertEqual(sample(21,60_000_000),[])
+
+    def test_powercap_counter_wrap_and_reset(self):
+        hw='sys/class/powercap/intel-rapl:0/'
+        self.write(hw+'name','package-0')
+        self.write(hw+'max_energy_range_uj',1_000_000_000)
+        s=Sensors(self.root,period=1)
+        def sample(t,energy):
+            self.write(hw+'energy_uj',energy)
+            out={}
+            s.power(out,t)
+            return list(out.values())
+        self.assertEqual(sample(1,990_000_000),[])
+        self.assertEqual(sample(2,15_000_000),[25])
+        self.assertEqual(sample(3,1_000_000),[])
+
     def test_complete_fixture(self):
         self.write('proc/stat','cpu 100 0 50 850 0 0 0 0')
         self.write('proc/meminfo','MemTotal: 33554432 kB\nMemAvailable: 25165824 kB')

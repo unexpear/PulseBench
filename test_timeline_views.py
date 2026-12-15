@@ -25,6 +25,18 @@ class ChartViews(unittest.TestCase):
         self.assertEqual(len(default_series(3,all_fans)),5)
         self.assertEqual(default_series(0,{CPU,FAN}),[CPU])
 
+    def test_mapped_cpu_demand_hidden_only_when_redundant(self):
+        demand='CPU demand °C'
+        tctl='CPU temp1 (Tctl) °C'
+        ccd='CPU temp3 (Tccd1) °C'
+        sample={demand:50,tctl:50,ccd:50}
+        keys=set(sample)
+        self.assertEqual(default_series(0,keys,[(1,sample),(2,{tctl:61,ccd:58})]),[tctl,ccd])
+        self.assertEqual(set(default_series(0,keys,[(1,sample),(2,{demand:63,tctl:61,ccd:58})])),keys)
+        self.assertEqual(default_series(0,{demand}),[demand])
+        self.assertIn(demand,sample)
+        self.assertIn(demand,keys)
+
     def test_picker_filter_does_not_drop_checked_items(self):
         app=QApplication.instance() or QApplication([])
         dialog=SeriesDialog(None,{CPU,FAN,GPU},[CPU],False,{CPU,GPU})

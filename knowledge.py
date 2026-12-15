@@ -169,8 +169,9 @@ class Knowledge:
             cache['combined']=[max(v) for v in zip(cpu,*gpu_loads)]
         case=[k+' RPM' for k,v in cfg.get('roles',{}).items() if v=='Case']
         verified=False
-        if cfg.get('binding') and all(series(k) and min(series(k))>=0 and max(series(k))<=100 for k in pwm.KEYS):
-            errors=[abs(max(r[pwm.CPU],r[pwm.GPU],r[pwm.HEAT])-r[pwm.CASE]) for r in rows]
+        demands=[pwm.expected(r) for r in rows] if cfg.get('binding') else []
+        if demands and None not in demands and len({pwm.inputs(r) for r in rows})==1:
+            errors=[abs(high-r[pwm.CASE]) for high,r in zip(demands,rows)]
             verified=median(errors)<=2 and max(errors)<=5 and min(series(pwm.CASE))>=38
         if case and cfg.get('binding') and not verified:self.skipped+=1
         block={}
@@ -212,6 +213,12 @@ def report(data,target):
         lines.append(f'Case data quality · Excluded {data.skipped:,} windows with incomplete or inconsistent Higher PWM evidence from case fan comparisons.')
     lines.append('Cooling efficiency · Case RPM versus the hotter mapped CPU or GPU reading. Similar utilization and GPU power can still hide workload and room temperature changes. RPM is a noise proxy.')
     pairs=cooling(data.groups,target)
+    busy={key:bands for key,bands in data.groups.items() if max(key[1:3])>=6}
+    busy_count=sum(len(rows) for bands in busy.values() for rows in bands.values())
+    total=sum(len(rows) for bands in data.groups.values() for rows in bands.values())
+    lines.append(f'Coverage · {busy_count:,} of {total:,} stable 30 s windows averaged at least 60% CPU or GPU use.')
+    if not cooling(busy,target):
+        lines.append('No matched fan speeds under that load yet. Lower-load comparisons cannot establish a gaming curve. Repeat the same scene or benchmark with comparable settings.')
     if pairs:lines.extend(pairs)
     else:
         windows=sum(len(rows) for bands in data.groups.values() for rows in bands.values())

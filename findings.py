@@ -6,6 +6,8 @@ from datetime import datetime
 from statistics import mean, median
 import json,math
 from hardware_profiles import learning_history,check_trial,load,current,periods
+from equations import slow_frame_rule
+from traffic_view import frame_matches
 
 def when(t):return datetime.fromtimestamp(t).strftime('%b %d %H:%M')
 
@@ -36,26 +38,25 @@ def game_evidence(db,session,app=None):
     avg,peak,n,count=summary
     lines=[f'{count:,} frames · {n:,} recorded seconds · {avg:.1f} FPS · worst frame {peak:.1f} ms']
     frames=list(db.execute('SELECT peak_at,peak FROM game_frames WHERE game=? AND bucket>=? AND bucket<? ORDER BY bucket',(game,a,b)))
-    cutoff=max(33.3,2*median(v for _,v in frames))
-    rates=[];partial=0;i=0
-    for stamp,raw in db.execute('SELECT stamp,data FROM process_context WHERE stamp>=? AND stamp<=? ORDER BY stamp',(a,b+60)):
-        d=json.loads(raw)
-        if not d.get('since') or not d.get('network_seconds'):continue
-        if d.get('network_partial'):
-            partial+=1
+    cutoff=slow_frame_rule(v for _,v in frames)[2]
+    rates=[];partial=0
+    matches=frame_matches(db,a,b,(t for t,_ in frames))
+    for (_,ms),interval in zip(frames,matches):
+        if not interval:continue
+        _,_,active,source=interval
+        if source:
+            if source=='partial':partial+=1
             continue
-        totals=[rx+tx for name,proto,rx,tx in d.get('network_protocols',[]) if not app or name==app]
-        while i<len(frames) and frames[i][0]<=stamp:
-            t,ms=frames[i];i+=1
-            if t>=d['since'] and totals:rates.append((ms,sum(totals)/d['network_seconds']))
+        totals=[sum(flow.values()) for (name,_),flow in active.items() if not app or name==app]
+        if totals:rates.append((ms,sum(totals)))
     if len(rates)>=30:
         high=sorted(r for _,r in rates)[int(len(rates)*.90)]
         spikes=[r for ms,r in rates if ms>=cutoff]
         normal=[r for ms,r in rates if ms<cutoff]
         label=app or 'all tracked apps'
-        lines.append(f'{label} · {len(rates)} paired seconds · {partial} partial intervals excluded. '
-                     f'{sum(r>=high for r in spikes)}/{len(spikes)} slow frames (≥{cutoff:.1f} ms) overlapped high traffic '
-                     f'(≥{high/1024:.1f} KiB/s), versus {sum(r>=high for r in normal)}/{len(normal)} other seconds. '
+        lines.append(f'{label} · {len(rates)} paired seconds · {partial} seconds with partial traffic excluded. '
+                     f'{sum(r>=high for r in spikes)}/{len(spikes)} slow seconds (≥{cutoff:.1f} ms) overlapped high traffic '
+                     f'(≥{high:.1f} KiB/s), versus {sum(r>=high for r in normal)}/{len(normal)} other seconds. '
                      'Low confidence in cause. Traffic volume cannot measure latency.')
     else:lines.append('Need 30 complete frame and network pairs. Enable per-app traffic and check the UDP/TCP helper.')
     return lines

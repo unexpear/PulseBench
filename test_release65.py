@@ -194,8 +194,15 @@ class NetworkOnly(unittest.TestCase):
                 set_mode(db,NETWORK)
                 self.assertEqual(policy(db)[0],NETWORK)
                 t=Tracker()
-                with patch('resources.tcp_counters',return_value={}),patch.object(t.resources,'collect') as full:
+                # Exercise both paths independently of the host's optional helper.
+                with patch('app_traffic.snapshot',side_effect=OSError), \
+                     patch('resources.tcp_counters',return_value={}),patch.object(t.resources,'collect') as full:
                     data=t.collect(1,network_only=True)
                     full.assert_not_called()
                 self.assertEqual(set(data),{'network_only','since','partial','accessible','tcp_only','tcp_seen','network'})
                 self.assertIn('TCP ONLY',process_ui.network_lines(data)[0])
+                with patch('app_traffic.snapshot',return_value=(1,{})),patch.object(t.resources,'collect') as full:
+                    data=t.collect(1,network_only=True)
+                    full.assert_not_called()
+                self.assertEqual(set(data),{'network_only','since','partial','accessible','network_protocols','network_seconds','network_partial'})
+                self.assertIn('UDP + TCP',process_ui.network_lines(data)[0])

@@ -10,7 +10,8 @@ import session_report as sr
 from session_ui import Graphs
 from PySide6.QtCore import QTimer
 import knowledge,temp_units as tu
-import findings,auto_frames,traffic_view
+import findings,auto_frames,traffic_view,game_protection
+from PySide6.QtWidgets import QMessageBox
 from theme import role
 from PySide6.QtWidgets import QTabWidget
 from equations import Analysis
@@ -42,6 +43,11 @@ class Review(QWidget):
         self.refresh_button=role(QPushButton('Refresh'))
         self.refresh_button.clicked.connect(self.reload)
         row.addWidget(self.refresh_button)
+        if gaming:
+            self.protect=QPushButton('Protect session')
+            self.protect.setEnabled(False)
+            self.protect.clicked.connect(self.toggle_protection)
+            row.addWidget(self.protect)
         layout.addLayout(row)
         self.note=QLabel()
         self.note.setWordWrap(True)
@@ -202,9 +208,28 @@ class Review(QWidget):
             self.range.blockSignals(False)
         self.selected()
 
+    def toggle_protection(self):
+        item=self.range.currentData()
+        if not item:return
+        protect=not game_protection.pinned(self.w.db,item)
+        note=('Keep this session, its FPS, hardware and app history through automatic and manual background cleanup. '
+              'Protected history can exceed the storage target.' if protect else
+              'Allow background cleanup to delete this session, including its FPS and app history. '
+              'Automatic cleanup may apply on the next reading.')
+        if QMessageBox.question(self,'Change game protection?',sr.title(item)+'\n\n'+note,
+                QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)!=QMessageBox.Yes:return
+        try:game_protection.change(self.w.db,item,protect)
+        except (ValueError,sqlite3.Error) as exc:
+            QMessageBox.warning(self,'Could not update protection',str(exc))
+        self.reload()
+
     def selected(self,*_):
         if self.gaming:
             item=self.range.currentData()
+            self.protect.setEnabled(bool(item))
+            locked=item and game_protection.pinned(self.w.db,item)
+            self.protect.setText('Protected · unprotect…' if locked else 'Protect session')
+            self.protect.setToolTip('Keep the selected game and its sensor and traffic history during cleanup.')
             for b in (self.app,self.before):
                 b.blockSignals(True);b.clear()
             self.before.addItem('No comparison',None)

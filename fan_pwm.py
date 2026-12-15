@@ -11,8 +11,34 @@ GPU='GPU fan PWM %'
 CASE='Case fan PWM %'
 HEAT='Thermal demand %'
 KEYS=(CPU,GPU,CASE,HEAT)
+AUTO_SUFFIX=' auto start %'
+
+def auto_key(key):
+    return key.removesuffix(' PWM %')+AUTO_SUFFIX
+
+CPU_START,GPU_START=auto_key(CPU),auto_key(GPU)
+CPU_MODE_NOTE=('IT8696 · CPU PWM mode unverified. Older readings may show the firmware start '
+               'setting. Check RPM for fan speed.')
 COLORS={'CPU PWM':'#72e4c4','GPU PWM':'#83b8ff','CPU heat':'#ff916c','GPU heat':'#d9a5ff',
+        'CPU start':'#b7d997','GPU start':'#bfa6df',
         'Minimum':'#f4d776','Tie':'#e1ebf2','Unclear':'#83939f'}
+
+def unverified_cpu(row):
+    """Use the recorded controller, never the current PC or a guessed duty value."""
+    if CPU not in row or CPU_START in row:return False
+    # Auto-start keys show this sample already distinguished firmware settings.
+    if any(k.endswith(AUTO_SUFFIX) for k in row):return False
+    return any(k.startswith(('it8696 ','it8696_')) and k.endswith((' RPM',' PWM %')) for k in row)
+
+def inputs(row):
+    """The relay may pass a fixed firmware setting. Never call it live duty."""
+    return (CPU if CPU in row else CPU_START, GPU if GPU in row else GPU_START)
+
+def expected(row):
+    """HEAT is saved only after validating the assigned mix and both relays."""
+    cpu,gpu=inputs(row)
+    if all(type(row.get(k)) in (float,int) and 0<=row[k]<=100 for k in (cpu,gpu,CASE,HEAT)):
+        return max(row[cpu],row[gpu],row[HEAT])
 
 def config_paths():
     return (Path.home()/'.local/state/coolercontrol-monitor/config.toml',
@@ -68,9 +94,10 @@ def profile(config,assignment):
     if files=={'/run/pulsebench-duty/cpu','/run/pulsebench-duty/gpu'} and heat:return heat,[(s['device_uid'],s['temp_name']) for s in inputs],virtual
 
 @lru_cache(maxsize=2)
-def read_profile(path,mtime,size,binding):
+def read_profile(path,mtime,size,binding,channel=None):
     if size<=1048576:
-        return next((points for uid,_,points,_,_ in bindings(tomllib.loads(path.read_text())) if uid==binding),None)
+        return next((points for uid,ch,points,_,_ in bindings(tomllib.loads(path.read_text()))
+                     if uid==binding and (channel is None or channel==ch)),None)
 
 def heat_duty(points,temp):
     if temp<=points[0][0]:return points[0][1]
@@ -87,42 +114,57 @@ def temperatures(row):
         if len(primary)==1:return primary[0]
     return match('CPU'),match('GPU')
 
-def add_demand(row,cfg=None):
-    if not all(k in row for k in (CPU,GPU,CASE)):return
+def add_demand(row,cfg=None,*,channel=None,full_mode=False):
+    cpu,gpu=inputs(row)
+    if not all(k in row for k in (cpu,gpu,CASE)):return
     cfg=cfg or {}
+    if full_mode and (not channel or not cfg.get('binding') or row[CASE]!=100):return
     try:
         points=None
         for path in config_paths():
             if not path.is_file():continue
             stat=path.stat()
-            points=read_profile(path,stat.st_mtime_ns,stat.st_size,cfg.get('binding'))
+            points=read_profile(path,stat.st_mtime_ns,stat.st_size,cfg.get('binding'),channel)
             if points:break
         if not points:return
-        now=time.time()
-        for name,key in [('cpu',CPU),('gpu',GPU)]:
+        relay_full=False
+        for name,key in [('cpu',cpu),('gpu',gpu)]:
             f=Path(os.environ['XDG_RUNTIME_DIR'])/'pulsebench-duty'/name
-            if not 0<=now-f.stat().st_mtime<=3 or abs(int(f.read_text())/1000-row[key])>2:return
+            # The relay replaces files atomically. Check the age of the same
+            # file we read, including when it updates between the two reads.
+            with f.open() as stream:
+                duty=int(stream.read())/1000
+                if not 0<=time.time()-os.fstat(stream.fileno()).st_mtime<=3:return
+            if not 0<=duty<=100 or abs(duty-row[key])>2:return
+            if duty==row[key]==100:relay_full=True
         if cfg.get('binding'):
             temps=row[cfg['cpu']],row[cfg['gpu']]
-            row['CPU demand °C'],row['GPU demand °C']=temps
         else:temps=temperatures(row)
-        if None not in temps:row[HEAT]=round(heat_duty(points,max(temps)),2)
+        if None in temps or not all(map(math.isfinite,temps)):return
+        thermal=heat_duty(points,max(temps))
+        # IT8696 reports full-speed manual PWM as mode 0. A forced override
+        # looks identical, so only infer an input if the mix also requests 100%.
+        if full_mode and thermal!=100 and not relay_full:return
+        if cfg.get('binding'):
+            row['CPU demand °C'],row['GPU demand °C']=temps
+        row[HEAT]=round(thermal,2)
     except (OSError,KeyError,ValueError,TypeError,IndexError,AttributeError,OverflowError):
         return
 
 def reason(row):
-    if not any(k in row for k in KEYS):return None
-    if not all(k in row for k in KEYS):return 'Unclear'
-    high=max(row[CPU],row[GPU],row[HEAT])
-    if abs(high-row[CASE])>2:return 'Unclear'
-    winners=[k for k in (CPU,GPU,HEAT) if high-row[k]<=1]
+    if not any(k in row for k in (*KEYS,CPU_START,GPU_START)):return None
+    high=expected(row)
+    if high is None or abs(high-row[CASE])>2:return 'Unclear'
+    winners=[k for k in (*inputs(row),HEAT) if high-row[k]<=1]
     if len(winners)!=1:return 'Tie'
-    if winners[0]==CPU:return 'CPU PWM'
+    if winners[0]==CPU:return 'Unclear' if unverified_cpu(row) else 'CPU PWM'
     if winners[0]==GPU:return 'GPU PWM'
+    if winners[0]==CPU_START:return 'CPU start'
+    if winners[0]==GPU_START:return 'GPU start'
     if row[HEAT]==40:return 'Minimum'
     a,b=temperatures(row)
     if a is None or b is None:return 'Unclear'
-    if abs(a-b)<.5 and row[HEAT]<100:return 'Tie'
+    if abs(a-b)<.5:return 'Tie'
     return 'CPU heat' if a>b else 'GPU heat'
 
 def bands(rows):
@@ -164,7 +206,13 @@ def detail(row):
     if label in ('CPU heat','GPU heat'):
         a,b=temperatures(row)
         text+=f' ({tu.absolute(max(a,b)):.1f} {tu.symbol()})'
-    return f'<b style="color:{COLORS[label]}">Likely input · {text}</b>'
+    notes=[]
+    if unverified_cpu(row):notes.append(CPU_MODE_NOTE)
+    for key,part in ((CPU_START,'CPU'),(GPU_START,'GPU')):
+        if key in row:notes.append(f'{part} on auto · start {row[key]:.1f}% · live PWM unavailable')
+    if row.get(CASE)==100 and label!='Unclear':
+        notes.append('Full speed · override possible')
+    return ' · '.join([f'<b style="color:{COLORS[label]}">Likely input · {text}</b>',*notes])
 
 class DutyCheck:
     """Screen Higher PWM records without assuming a controller was active."""
@@ -182,10 +230,11 @@ class DutyCheck:
             self.start=None
         self.last,self.period=t,period
         kind=None
-        if 0<period<=5 and all(type(row.get(k)) in (float,int) and 0<=row[k]<=100 for k in (CPU,GPU,CASE)):
-            if type(row.get(HEAT)) in (float,int) and 0<=row[HEAT]<=100:
+        if 0<period<=5 and all(type(row.get(k)) in (float,int) and 0<=row[k]<=100 for k in (*inputs(row),CASE)):
+            high=expected(row)
+            if high is not None:
                 self.samples+=1
-                if max(row[CPU],row[GPU],row[HEAT])-row[CASE]>=5:kind='shortfall'
+                if high-row[CASE]>=5:kind='shortfall'
             elif bound and row[CASE]<35:
                 # The verified Higher PWM binding has a 40% minimum. Without
                 # demand data we can only flag an inconsistency with that mix.

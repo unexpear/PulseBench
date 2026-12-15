@@ -2,6 +2,7 @@
 import setup_actions
 """Read-only health checks and explicit, reversible Steam onboarding."""
 from pathlib import Path
+from dataclasses import dataclass
 import json,os,shutil,sys,tempfile,time
 from PySide6.QtWidgets import QLabel,QPushButton,QMessageBox,QPlainTextEdit
 import auto_frames
@@ -47,38 +48,63 @@ def file_detected(path):
     except OSError:return False
 
 def health(w):
+    """Report failures of requested features. Optional features stay in Setup."""
     issues=[]
-    if not w.startup.isChecked():issues.append('Login startup off')
-    if policy(w.db)[0]!=OFF and not network_socket():issues.append('Network helper missing · TCP fallback')
+    # The main window updates this badge every second. Reuse the last read-only
+    # preflight instead of running systemctl and scanning Steam on every tick.
+    state=getattr(w,'readiness',{})
+    if policy(w.db)[0]!=OFF:
+        helper=state.get('helper') or setup_actions.network_status(w)
+        if helper.problem:issues.append(helper.problem)
     on,linked,problem=frame_status()
-    if problem:issues.append(problem)
     if on:
-        if not linked:issues.append('Steam launcher incomplete')
+        if problem:issues.append(problem)
+        elif not linked:issues.append('Steam launcher incomplete')
+        elif state.get('game_issue'):issues.append(state['game_issue'])
         if not mango():issues.append('MangoHud not detected')
     return issues
 
-def steam_plan(created=None):
+def _steam_config():
     paths=list((steam.steam/'userdata').glob('*/config/localconfig.vdf'))
     if len(paths)!=1:raise ValueError('Expected one native Steam user. Sign in once or configure individual games manually.')
     vdf=paths[0]
     if vdf.is_symlink():raise ValueError('Cannot safely replace a linked Steam configuration.')
-    raw=vdf.read_bytes()
+    return vdf,vdf.read_bytes()
+
+@dataclass(frozen=True)
+class GameCoverage:
+    summary:str=''
+    pending:int=0
+    skipped:tuple=()
+    legacy:bool=False
+    problem:str=''
+
+def game_coverage():
+    try:
+        _,raw=_steam_config()
+        games=steam.installed()
+        pending,skipped=steam.review(raw.decode(),games)
+        configured=len(games)-len(pending)-len(skipped)
+        summary=f'{configured} of {len(games)} installed games configured'
+        if pending:summary+=f' · {len(pending)} to review'
+        if skipped:summary+=f' · {len(skipped)} skipped'
+        legacy=(not steam.launcher.is_symlink() and steam.launcher.is_file() and
+                steam.previous_launcher(steam.launcher.read_bytes()))
+        if legacy:summary+=' · launcher update available'
+        return GameCoverage(summary,len(pending),tuple(skipped),legacy)
+    except (ValueError,KeyError,IndexError,OSError):
+        problem='Unable to check Steam launch options. Review the installation and game list.'
+        return GameCoverage(problem,problem=problem)
+
+def steam_plan(created=None,installed=None):
+    vdf,raw=_steam_config()
     original=raw.decode()
-    text=original
-    changed={};skipped=[]
-    for game,name in steam.installed().items():
-        new_blocks=set()
-        try:trial=steam.update(text,[game],created=new_blocks)
-        except ValueError:
-            skipped.append(name)
-            continue
-        if trial!=text:
-            if steam.update(trial,[game],True,created=new_blocks)!=text:
-                skipped.append(name)
-                continue
-            if created is not None:created.update(new_blocks)
-            changed[game]=name
-            text=trial
+    changed,skipped=steam.review(original,steam.installed() if installed is None else installed)
+    new_blocks=set()
+    text=steam.update(original,changed,created=new_blocks)
+    if steam.update(text,changed,True,created=new_blocks)!=original:
+        raise ValueError('Could not verify that these Steam changes are reversible.')
+    if created is not None:created.update(new_blocks)
     return vdf,raw,text.encode(),changed,skipped
 
 def created_blocks(vdf):
@@ -156,35 +182,46 @@ def configure(parent,w):
         if dest.resolve()!=Path(sys.executable).resolve():raise ValueError('Install PulseBench first for a permanent launcher path.')
         if not mango():raise ValueError('Install MangoHud for native Steam before enabling game logging.')
         created=set()
-        vdf,old,new,games,skipped=steam_plan(created)
+        installed=steam.installed()
+        vdf,old,new,games,skipped=steam_plan(created,installed)
         created.update(created_blocks(vdf))
         for path in [steam.launcher,auto_frames.switch(),steam.config/'games.json',steam.config/'created-apps.json',steam.config/'disconnected']:
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise ValueError('Unsupported file or link at '+str(path))
         if steam.launcher.exists() and not os.access(steam.launcher,os.X_OK):
             raise ValueError('Existing game launcher is not executable.')
-        script=dest.parent/'source/pulsebench-game'
-        if steam.launcher.exists() and steam.launcher.read_bytes()!=script.read_bytes():
+        script=(dest.parent/'source/pulsebench-game').read_bytes()
+        before=steam.launcher.read_bytes() if steam.launcher.exists() else None
+        upgrade=before is not None and before!=script
+        if upgrade and not steam.previous_launcher(before):
             raise ValueError('Existing launcher differs. Left it untouched.')
-        if not games and str(steam.launcher).encode() not in old:
-            raise ValueError('No eligible launch options. Existing custom entries were left untouched.')
+        if not games and len(skipped)==len(installed):
+            raise ValueError('No eligible launch options. Existing entries were left untouched.\n'+'\n'.join(skipped))
+        wrapper=('Replace the previous PulseBench launcher to support a custom XDG state folder.' if upgrade else
+                 'Create the local game launcher.' if before is None else 'Keep the existing PulseBench launcher.')
+        edits=(f'Back up and edit native Steam launch options for {len(games)} games.' if games else
+               'Keep all Steam launch options unchanged.')
         if not setup_actions.confirm(parent,'Enable automatic Steam recording',
-                f'Back up and edit native Steam launch options for {len(games)} games. Steam must be closed. Existing custom options are skipped. '
-                'Create or reuse the local launcher, update the recorder shortcut, game list and undo information, and enable MangoHud logging on future launches. '
-                'Game IDs, FPS and frame times are saved locally. No administrator access.\n\nGames to change\n'+'\n'.join(games.values())+
-                '\n\nSkipped\n'+'\n'.join(skipped)):return
+                f'{edits} Steam must be closed. Existing custom options are skipped. {wrapper} '
+                'Update the recorder shortcut, game list and undo information, and enable MangoHud logging on future launches. '
+                'Game IDs, FPS and frame times are saved locally. No administrator access.\n\nGames to change\n'+
+                ('\n'.join(games.values()) or 'None')+'\n\nSkipped\n'+('\n'.join(skipped) or 'None')):return False
         files=[]
-        if not steam.launcher.exists():files.append((steam.launcher,script.read_bytes(),0o755))
-        elif steam.launcher.is_symlink() or steam.launcher.read_bytes()!=script.read_bytes():
-            raise ValueError('Game launcher changed. Review setup again.')
+        if (steam.launcher.is_symlink() or
+                (steam.launcher.read_bytes() if steam.launcher.exists() else None)!=before or
+                steam.installed()!=installed):
+            raise ValueError('Game launcher or installed games changed. Review setup again.')
+        if before!=script:files.append((steam.launcher,script,0o755))
         files.extend([(steam.config/'recorder',dest,0),
-                      (steam.config/'games.json',json.dumps(steam.installed()).encode(),0o600),
+                      (steam.config/'games.json',json.dumps(installed).encode(),0o600),
                       (steam.config/'created-apps.json',json.dumps({'user':vdf.parents[1].name,'ids':sorted(created)}).encode(),0o600),
                       (auto_frames.switch(),b'',0o600),(steam.config/'disconnected',None,0)])
         commit_steam(vdf,old,new,files)
         w.settings.frame_toggle.setEnabled(True)
         w.settings.frame_toggle.blockSignals(True);w.settings.frame_toggle.setChecked(True);w.settings.frame_toggle.blockSignals(False)
+        w.readiness=setup_actions.check(w)
         QMessageBox.information(parent,'Steam ready','Launch a game to verify frame collection in Gaming.')
+        return True
     except (ValueError,OSError,KeyError) as exc:QMessageBox.warning(parent,'Steam setup',str(exc))
 
 def integration_page(parent,w,page):
@@ -197,15 +234,16 @@ def integration_page(parent,w,page):
     layout.addWidget(report)
     def refresh():
         on,_,problem=frame_status()
+        state=w.readiness=setup_actions.check(w)
         rows=['Login startup · '+('enabled' if w.startup.isChecked() else 'disabled'),
-              'Steam · '+(problem or 'native install detected'),
+              'Steam · '+(problem or state['game_summary'] or 'native install detected'),
               'MangoHud · '+('detected' if mango() else 'install for native Steam'),
               'Frame logging · '+('enabled' if on else 'off'),
               'App traffic · '+policy(w.db)[0],
-              'UDP/TCP helper · '+('socket available' if network_socket() else 'missing · established TCP fallback'),
+              'UDP/TCP helper · '+state['helper'].text,
               'CoolerControl · '+('config detected' if any(file_detected(p) for p in config_paths()) else 'no readable configuration'),
               'Cooling access · '+('monitor only' if load_policy(w.db)==MONITOR else 'manual integration')]
-        if not network_socket():rows.append('Check UDP prerequisites on the first page. Installation needs administrator approval.')
+        if not state['udp']:rows.append('Check UDP prerequisites on the first page. Installation needs administrator approval.')
         rows.extend(health(w))
         report.setPlainText('\n'.join(rows))
     def login():
@@ -256,17 +294,20 @@ def quick_page(parent,w,layout,values,report):
             box.setEnabled(not active and (box!=login or w.startup.isEnabled()))
         network.setText('Add network-only recording · stores active app names and traffic totals locally' if current==OFF else 'Existing process recording mode · '+current+' (kept)')
         on,linked,problem=frame_status()
-        status=problem or ('launcher enabled · verify in Gaming' if on and linked and mango() else
+        preflight=w.readiness=setup_actions.check(w)
+        helper=preflight['helper']
+        status=problem or (preflight['game_summary'] if on and linked and mango() else
                 'install MangoHud for Steam' if not mango() else 'exit Steam and select Set up games')
         games_btn.setEnabled(not problem)
+        games_btn.setText('Review games…' if on and linked else 'Set up games…')
         games_btn.setToolTip(problem or 'Review eligible native Steam games.')
-        try:udp_problem='' if network_socket() else setup_actions.helper_problem()
+        try:udp_problem='' if helper.socket else setup_actions.helper_problem()
         except OSError as exc:udp_problem=str(exc)
         udp_btn.setEnabled(not udp_problem)
-        udp_btn.setText('Verify UDP…' if network_socket() else 'UDP setup…')
+        udp_btn.setText('Verify UDP…' if helper.socket else 'UDP setup…')
         udp_btn.setToolTip(udp_problem or 'Review the local helper or verify an existing installation.')
         state.setText(f'{len(values)} sensor readings · current interval {w.period} s · '+('login enabled' if w.startup.isChecked() else 'login off')+
-                      '\nGame frames · '+status+'\nPer-app traffic · '+('helper socket detected · verify for UDP' if network_socket() else 'TCP fallback · '+(udp_problem or 'optional helper needed for UDP')))
+                      '\nGame frames · '+status+'\nPer-app traffic · '+helper.text+(' · '+udp_problem if udp_problem else ''))
     def helper():
         setup_actions.attempt(parent,w,setup_actions.install_helper)
         refresh()
@@ -346,22 +387,14 @@ def quick_page(parent,w,layout,values,report):
 
 def readiness(w):
     """Distinguish configured integrations from observed data, using local evidence."""
-    lines=[]
-    installed=None
-    try:
-        installed=steam.installed()
-        paths=list((steam.steam/'userdata').glob('*/config/localconfig.vdf'))
-        if len(paths)==1:
-            raw=paths[0].read_text()
-            n=sum(f'{steam.launcher} {key} %command%' in raw for key in installed)
-            lines.append(f'Steam · {n} of {len(installed)} installed games have the PulseBench launch command.')
-        else:lines.append('Steam · automatic configuration needs one signed-in native Steam user.')
-    except (ValueError,KeyError,IndexError,OSError):
-        lines.append('Steam · game list unavailable. Sign in to native Steam once, then close it before setup.')
+    problem=frame_status()[2]
+    coverage=GameCoverage(problem) if problem else game_coverage()
+    lines=['Steam · '+coverage.summary]
+    lines.extend(coverage.skipped)
     def stamp(t):
         return time.strftime('%b %d %H:%M:%S',time.localtime(t)) if t else 'no stored evidence yet'
     lines.append('Last recorded game frame · '+stamp(w.db.execute('SELECT max(bucket) FROM game_frames').fetchone()[0]))
-    lines.append('Latest complete network interval in last 120 records · '+stamp(last_interval(w.db)))
+    lines.append('UDP/TCP helper · '+setup_actions.network_status(w).text)
     return '\n'.join(lines)
 
 def last_interval(db):
@@ -370,7 +403,9 @@ def last_interval(db):
     for t,raw in db.execute('SELECT stamp,data FROM process_context ORDER BY stamp DESC LIMIT 120'):
         try:
             d=json.loads(raw)
-            if d.get('network_seconds') and not d.get('network_partial') and 'network_protocols' in d:
+            duration=d.get('network_seconds')
+            if (type(t) in (int,float) and type(duration) in (int,float) and 0<duration<65
+                    and not d.get('network_partial') and isinstance(d.get('network_protocols'),list)):
                 recent=t
                 break
         except (AttributeError,ValueError,TypeError):continue
@@ -383,6 +418,8 @@ def help_setup(parent,w):
     d.resize(685,560)
     box=QVBoxLayout(d)
     status=QLabel()
+    from PySide6.QtCore import Qt
+    status.setTextFormat(Qt.PlainText)
     status.setWordWrap(True)
     box.addWidget(status)
     body=QTextBrowser()

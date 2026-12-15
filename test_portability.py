@@ -78,13 +78,41 @@ class Portable(unittest.TestCase):
         hp.check_trial(db,7,8)
         self.assertEqual(hp.load(db,'a')['roles'],{'one':'Case'})
 
-    def test_wizard_and_dashboard(self):
+    def window(self):
         w=Window(self.db,testing=True,control=self.root)
         def dispose():
             from PySide6.QtCore import QCoreApplication,QEvent
             w.timer.stop();w.close();w.deleteLater()
             QCoreApplication.sendPostedEvents(w,QEvent.DeferredDelete)
         self.addCleanup(dispose)
+        return w
+
+    def test_wizard_shows_auto_start_separately_from_live_duty(self):
+        w=self.window()
+        hw='sys/class/hwmon/hwmon1/'
+        for field,value in dict(name='it8696',fan1_input=1320,fan1_label='CPU',pwm1=66,pwm1_enable=2,
+                                pwm1_auto_start=66).items():
+            self.write(hw+field,value)
+        sensor=Sensors(self.root)
+        report=compatibility(sensor,sensor.sample(),[])
+        self.assertIn('No readable PWM duty',report)
+        self.assertIn('Live PWM is unavailable',report)
+        self.write(hw+'pwm2',0)
+        self.write(hw+'pwm2_enable',1)
+        self.write(hw+'fan3_input',0)
+        with patch('hardware_setup.Sensors',return_value=sensor),patch('hardware_setup.hardware_report',return_value='Hardware'):
+            d=Setup(w)
+            self.assertEqual(float(d.table.item(0,1).text()),1320)
+            auto=d.table.item(0,2)
+            self.assertEqual(auto.text(),'Auto · start 25.9%')
+            self.assertIn('relay',auto.toolTip())
+            self.assertIn('fixed',auto.toolTip())
+            self.assertEqual(d.table.item(1,2).text(),'0.0%')
+            self.assertEqual(float(d.table.item(2,1).text()),0)
+            self.assertEqual(d.table.item(2,2).text(),'—')
+
+    def test_wizard_and_dashboard(self):
+        w=self.window()
         hw='sys/class/hwmon/hwmon1/'
         self.write(hw+'name','generic')
         self.write(hw+'fan2_input',850)

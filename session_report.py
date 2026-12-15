@@ -9,6 +9,7 @@ import hardware_profiles as hp
 import traffic_view as tv
 import temp_units as tu
 from findings import frame_summary
+from equations import slow_frame_rule
 
 LABELS=['Worst frame','FPS','GPU load','CPU load','Case duty','Case fan','CPU control','GPU edge','GPU hotspot','GPU memory','Selected UDP','Selected TCP','Wine UDP','RAM','VRAM','GPU power','GPU clock','CPU fan','GPU fan','CPU duty','GPU duty','Heat demand','CPU clock','RAM in use','CPU hottest']
 UNITS=['ms','FPS','%','%','%','RPM','°C','°C','°C','°C','KiB/s','KiB/s','KiB/s','%','%','W','MHz','RPM','RPM','%','%','%','MHz','GiB','°C']
@@ -82,14 +83,12 @@ def build(db,session,app=None,cancel=lambda:False):
     if not frames:raise ValueError('Session expired. Refresh the game list.')
     if b-a>604800:raise ValueError('Select a session shorter than seven days.')
     data=[[None]*len(LABELS) for _ in range(b-a)]
-    traffic=iter(tv.intervals(db,a,b+60))
-    interval=next(traffic,None)
-    for t,n,ms,high,at in frames:
+    matches=tv.frame_matches(db,a,b,(f[4] for f in frames))
+    for (t,n,ms,high,at),interval in zip(frames,matches):
         if cancel():raise InterruptedError()
         row=data[t-a]
         row[:2]=[high,1000*n/ms if ms else None]
-        while interval and interval[0]<at:interval=next(traffic,None)
-        if interval and not interval[3] and interval[1]<=at<=interval[0]:
+        if interval and not interval[3]:
             row[10:13]=rates(interval[2],app,g)
     reasons=Counter()
     for t,raw in hp.learning_history(db,a,b):
@@ -104,9 +103,7 @@ def build(db,session,app=None,cancel=lambda:False):
             raw=dict(raw,**{'CPU demand °C':row[6],'GPU demand °C':row[7]})
         reason=pwm.reason(raw)
         if reason:reasons[reason]+=1
-    peaks=[x[3] for x in frames]
-    mid=stats.median(peaks)
-    threshold=max(33.3,mid+3*1.4826*stats.median(abs(v-mid) for v in peaks))
+    threshold=slow_frame_rule(x[3] for x in frames)[2]
     events=[t-a for t,n,ms,v,_ in frames if v>=threshold]
     notes=[]
     fps,worst,seconds,count=frame_summary(db,session)

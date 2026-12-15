@@ -3,8 +3,8 @@ BUILD.md
 CONTRIBUTING.md
 LICENSE
 LICENSES.txt
-README-078.txt
 README.md
+USAGE.txt
 app_traffic.py
 auto_frames.py
 bench_ui.py
@@ -38,6 +38,7 @@ faninspect.py
 fanplan.py
 findings.py
 game_context.py
+game_protection.py
 gamelog.py
 gamelog_ui.py
 graph_axes.py
@@ -124,7 +125,7 @@ net-accounting/traffic.c
 openbench.py
 openrgb_sdk.py
 pack_benchmark.py
-pack_release_078.sh
+pack_release.sh
 patches/phoronix-paths.patch
 patches/phoronix-tls.patch
 portable_runtime.py
@@ -153,6 +154,7 @@ telemetry.py
 temp_units.py
 tempstats.py
 tempstats_ui.py
+test_analysis_alignment.py
 test_app_traffic.py
 test_auto_frames.py
 test_axes.py
@@ -176,6 +178,7 @@ test_openbench.py
 test_portability.py
 test_preflight.py
 test_process_context.py
+test_protection.py
 test_release65.py
 test_release71.py
 test_release78.py

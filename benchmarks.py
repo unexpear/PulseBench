@@ -12,6 +12,7 @@ PROFILES = {
     "c-ray": ("C-Ray · CPU render", "pts/c-ray-2.0.0", "c-ray.resolution=1080p;c-ray.rays=16", "Sustained CPU load · 1080p, 16 rays per pixel"),
 }
 REV = 'pts-10.8.6-v1'
+COMPARABLE = ('Complete', 'Results saved')
 
 def bundle_dir():
     if getattr(sys,'frozen',False): return Path(sys.executable).resolve().parent/'benchmark'

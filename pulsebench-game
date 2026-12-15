@@ -9,8 +9,11 @@ if [[ "$game" =~ ^[0-9]{1,10}$ && -f "$config/record-frames" &&
       -x "$config/recorder" && -z ${MANGOHUD_CONFIG:-} && -z ${DISABLE_MANGOHUD:-} ]] &&
    (umask 077; mkdir -p "$root" && mkdir "$dir"); then
     # Start the ordinary desktop app outside Steam's runtime, if necessary.
-    if /usr/bin/flock -n "$HOME/.local/state/pulsebench/instance.lock" /usr/bin/true 2>/dev/null; then
-        /usr/bin/systemd-run --user --collect --quiet --no-block --unit=pulsebench-game-recorder "$config/recorder" --startup
+    state="${XDG_STATE_HOME:-$HOME/.local/state}"
+    if (umask 077; mkdir -p "$state/pulsebench") &&
+       /usr/bin/flock -n "$state/pulsebench/instance.lock" /usr/bin/true 2>/dev/null; then
+        /usr/bin/systemd-run --user --collect --quiet --no-block --unit=pulsebench-game-recorder \
+            --setenv="XDG_STATE_HOME=$state" "$config/recorder" --startup
     fi
     export MANGOHUD=1
     export MANGOHUD_CONFIG="alpha=0,background_alpha=0,autostart_log=1,log_interval=0,permit_upload=0,output_folder=$dir"

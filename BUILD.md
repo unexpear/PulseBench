@@ -74,6 +74,6 @@ Build on the oldest Linux runtime you intend to support. The script reports the 
 
 ## Maintainer release
 
-After both optional bundles have been prepared, the maintainer build uses `bash pack_release_078.sh` with zip and unzip. This produces a ZIP and SHA-256 file. The release check uses the reference binary inventory for the published build environment. A different runtime build may need its own reviewed hashes. Never replace the reference hashes just to make a failed check pass. Local builds use `build_desktop.sh` and retain the inventory for review.
+After both optional bundles have been prepared, the maintainer build uses `bash pack_release.sh` with zip and unzip. This produces a ZIP and SHA-256 file. The release check uses the reference binary inventory for the published build environment. A different runtime build may need its own reviewed hashes. Never replace the reference hashes just to make a failed check pass. Local builds use `build_desktop.sh` and retain the inventory for review.
 
-Use an isolated desktop account for installer testing. Run `release-v078/Install-PulseBench --self-test` to check the packaged UI. The separate `--install-ui-test` clicks the actual install button, writes application files and can enable login startup in that account. Use it only in an empty test home. Verify upgrade behavior with login disabled before publishing.
+Use an isolated desktop account for installer testing. Run `release-local/Install-PulseBench --self-test` to check the packaged UI. The separate `--install-ui-test` clicks the actual install button, writes application files and can enable login startup in that account. Use it only in an empty test home. Verify upgrade behavior with login disabled before publishing.

@@ -21,6 +21,8 @@ def install(db):
                   BEGIN DELETE FROM game_frames WHERE sample=OLD.ts; END''')
 
 def save(db,stamp,batches):
+    from game_protection import extend,reconcile
+    recheck=extend(db,stamp,batches)
     for (game,bucket),data in batches.items():
         db.execute('''INSERT INTO game_frames VALUES(?,?,?,?,?,?,?,?,?)
           ON CONFLICT(bucket,game) DO UPDATE SET sample=excluded.sample,
@@ -28,6 +30,7 @@ def save(db,stamp,batches):
           fps_at=CASE WHEN excluded.fps<fps THEN excluded.fps_at ELSE fps_at END,
           peak_at=CASE WHEN excluded.peak>peak THEN excluded.peak_at ELSE peak_at END,
           fps=min(fps,excluded.fps),peak=max(peak,excluded.peak)''',(game,bucket,stamp,*data))
+    if recheck:reconcile(db,recheck)
 
 def history(db,start,end,game=None):
     return list(iter_points(db,start,end,game))
@@ -98,11 +101,71 @@ class Stream:
         if self.origin is None or abs(observed-self.origin)>.5:self.origin=observed
         return [(self.origin+t,f,m) for t,f,m in fresh if earliest<=self.origin+t<=now+.1]
 
+_RUN_NAME=re.compile(r'([0-9]{1,10})-([1-9][0-9]*)')
+_LOG_NAME=re.compile(r'_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.csv$')
+
+def _exited(pid):
+    try:os.stat('/proc/'+pid)
+    except FileNotFoundError:return True
+    except OSError:pass
+    return False
+
+def _retire_csv(run,name,pid,now):
+    """Only remove an unchanged, inactive MangoHud file from our own run directory."""
+    if not _LOG_NAME.search(name):return False
+    info=os.stat(name,dir_fd=run,follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1
+            or now-info.st_mtime<=300):return False
+    fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=run)
+    with os.fdopen(fd,'rb') as f:
+        if not os.path.samestat(info,os.fstat(fd)):return False
+        for _ in range(10):
+            line=f.readline(4096)
+            if not line.endswith(b'\n'):return False
+            fields=[field.strip().lower() for field in line.split(b',')]
+            if all(fields.count(key)==1 for key in (b'fps',b'frametime',b'elapsed')):break
+        else:return False
+        current=os.stat(name,dir_fd=run,follow_symlinks=False)
+        if (not os.path.samestat(info,current) or current.st_mtime_ns!=info.st_mtime_ns
+                or current.st_size!=info.st_size or current.st_nlink!=1 or not _exited(pid)):return False
+        os.unlink(name,dir_fd=run)
+        return True
+
 class FrameReader:
     def __init__(self,root=None):
         self.root=root or folder()
         self.streams={}
         self.previous=None
+        self.next_cleanup=0
+
+    def cleanup(self,now):
+        """Independent of logging and pause. Never follow linked cache or run folders."""
+        if now<self.next_cleanup:return
+        self.next_cleanup=now+60
+        flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+        try:
+            if self.root.parent.is_symlink():return
+            root=os.open(self.root,flags)
+            try:
+                if os.fstat(root).st_uid!=os.getuid():return
+                for name in os.listdir(root):
+                    match=_RUN_NAME.fullmatch(name)
+                    if not match or not _exited(match[2]):continue
+                    try:
+                        run=os.open(name,flags,dir_fd=root)
+                        try:
+                            owner=os.fstat(run)
+                            if owner.st_uid!=os.getuid():continue
+                            removed=False
+                            for filename in os.listdir(run):
+                                try:removed|=_retire_csv(run,filename,match[2],now)
+                                except OSError:continue
+                            if removed and os.path.samestat(owner,os.stat(name,dir_fd=root,follow_symlinks=False)):
+                                os.rmdir(name,dir_fd=root)
+                        finally:os.close(run)
+                    except OSError:continue
+            finally:os.close(root)
+        except OSError:pass
 
     def poll(self,now,period):
         earliest=max(now-2*period-1,self.previous-1 if self.previous else now-period-1)
@@ -111,18 +174,13 @@ class FrameReader:
         seen={}
         picked={}
         for path in self.root.glob('*/*.csv'):
-            if not re.fullmatch(r'[0-9]{1,10}-[0-9]+',path.parent.name) or path.parent.is_symlink():continue
-            if not re.search(r'_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.csv$',path.name):continue
+            if not _RUN_NAME.fullmatch(path.parent.name) or path.parent.is_symlink():continue
+            if not _LOG_NAME.search(path.name):continue
             try:
                 st=path.lstat()
                 if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid():continue
-                app,pid=map(int,path.parent.name.split('-'))
-                if st.st_mtime<earliest:
-                    if st.st_mtime<now-300 and not Path(f'/proc/{pid}').exists():
-                        path.unlink()
-                        try:path.parent.rmdir()
-                        except OSError:pass
-                    continue
+                app=int(path.parent.name.split('-')[0])
+                if st.st_mtime<earliest:continue
                 key=(path,st.st_dev,st.st_ino)
                 stream=seen[key]=self.streams.get(key) or Stream()
                 rows=stream.read(path,now,earliest)
@@ -140,9 +198,10 @@ class FrameReader:
 
 def sessions(db):
     """One local session per Steam ID, split after two minutes without frames."""
+    from game_protection import GAP
     recent={}
     for app,bucket in db.execute('SELECT game,bucket FROM game_frames ORDER BY bucket DESC'):
-        if app not in recent or recent[app][0]-bucket>120:
+        if app not in recent or recent[app][0]-bucket>GAP:
             if app in recent:yield app,*recent[app]
             recent[app]=(bucket,bucket+1)
         else:recent[app]=(bucket,recent[app][1])

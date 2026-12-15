@@ -10,6 +10,7 @@ from pathlib import Path
 import fan_pwm
 import knowledge
 import hardware_profiles as hp
+from app_traffic import interval_bounds
 
 
 class Series:
@@ -67,13 +68,19 @@ class Series:
                 self.pairs or None,self.correlation,self.peak_time)
 
 
-def phases(frames):
+def slow_frame_rule(peaks):
+    """Use the same one-second peaks and robust cutoff in every game analysis."""
+    values=list(peaks)
+    center=median(values)
+    mad=median(abs(v-center) for v in values)
+    return center,mad,max(33.3,center+3*1.4826*mad)
+
+
+def phases(frames,rule=None):
     """Cluster unusual peak-frame seconds near the edges, without assuming game state."""
     if len(frames)<90:return []
     values=[v[1] for v in frames]
-    center=median(values)
-    mad=median(abs(v-center) for v in values)
-    limit=max(33.3,center+3*1.4826*mad)
+    center,mad,limit=rule or slow_frame_rule(values)
     events=[i for i,v in enumerate(values) if v>=limit]
     groups=[]
     for i in events:
@@ -139,8 +146,9 @@ class Analysis:
                 raw.append((t,peak,n,ms))
                 self.frames[t]=peak
         if session and raw:
-            self.notes.extend(phases(raw))
-            self.threshold=max(33.3,2*median(self.frames.values()))
+            rule=slow_frame_rule(self.frames.values())
+            self.notes.extend(phases(raw,rule))
+            self.threshold=rule[2]
         tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
         if 'benchmark_runs' in tables:self.benchmarks(db,start,end)
         self.context=iter(db.execute('SELECT stamp,data FROM process_context WHERE stamp BETWEEN ? AND ? ORDER BY stamp',(start,end)))
@@ -148,12 +156,12 @@ class Analysis:
 
     def benchmarks(self,db,start,end):
         from quick_tests import UNITS
-        from benchmarks import REV
+        from benchmarks import REV,COMPARABLE
         from openbench import xml_file
         from xml.etree.ElementTree import ParseError
         root=Path(db.execute('pragma database_list').fetchone()[2]).parent
-        sql="SELECT id,profile,started,ended,summary FROM benchmark_runs WHERE status='Complete' AND started>=? AND ended<=?"
-        for uid,name,t,b,raw in db.execute(sql,(start,end)):
+        sql="SELECT id,profile,started,ended,summary,status FROM benchmark_runs WHERE status IN (?,?) AND started>=? AND ended<=?"
+        for uid,name,t,b,raw,status in db.execute(sql,(*COMPARABLE,start,end)):
             try:hp.check_trial(db,t,b)
             except ValueError:continue
             prefix='Benchmark · '+name+' · '
@@ -165,8 +173,14 @@ class Analysis:
                     self.add(prefix+'Peak °C',t,data['peak'])
                     for key,v in data.get('power',{}).items():self.add(prefix+key,t,v)
                 else:
-                    for score in xml_file(root/'phoronix'/REV/'test-results'/f'pulsebench-{uid}'/'composite.xml'):
-                        self.add(prefix+score.description+' '+score.units,t,score.value)
+                    scores=xml_file(root/'phoronix'/REV/'test-results'/f'pulsebench-{uid}'/'composite.xml')
+                    if not scores:raise ValueError('No numeric scores')
+                    for score in scores:
+                        # Two different tests in a suite can use the same scale and description.
+                        scope=score.profile+' · ' if status=='Results saved' else ''
+                        self.add(prefix+scope+(score.description+' '+score.units).strip(),t,score.value)
+                    if status=='Results saved':
+                        self.notes.append(f'Benchmark #{uid} · {name} · {len(scores)} individual results. Check the log for expanded profiles or skipped tests.')
             except (ValueError,OSError,KeyError,AttributeError,TypeError,ParseError):
                 self.skipped+=1
 
@@ -179,10 +193,14 @@ class Analysis:
             self.skipped+=1
             return
         seconds=d.get('network_seconds')
-        if seconds and seconds>0:
+        if seconds is not None:
+            bounds=interval_bounds(t,d)
+            if bounds is None:
+                self.skipped+=1
+                return
             for name,proto,rx,tx in d.get('network_protocols',[]):
                 for direction,v in [('RX',rx),('TX',tx)]:
-                    self.add(f'Traffic · {name} · {proto} {direction} KiB/s',t,v/1024/seconds)
+                    self.add(f'Traffic · {name} · {proto} {direction} KiB/s',bounds[1],v/1024/seconds)
         for name,direction,v in d.get('network',[]):
             self.add(f'Traffic · {name} · fallback {direction} KiB/s',t,v)
 

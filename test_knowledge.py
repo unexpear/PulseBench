@@ -7,6 +7,15 @@ from telemetry import Sample
 import temp_units as tu
 
 class KnowledgeTests(unittest.TestCase):
+    def test_coverage(self):
+        model=k.Knowledge()
+        model.devices=model.ranges=[]
+        model.groups[('CPU',1,2,0)][5].extend([(1100,55,56,40)]*8)
+        model.groups[('GPU',2,6,8)][6].extend([(1300,65,68,55)]*4)
+        text=' '.join(k.report(model,80))
+        self.assertIn('4 of 12 stable',text)
+        self.assertIn('No matched fan speeds',text)
+
     def test_pci(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'pci.ids'
@@ -53,3 +62,10 @@ class KnowledgeTests(unittest.TestCase):
         self.assertNotIn('Header RPM',model.blocks[-1])
         for t in (*range(60,76),*range(200,216)):model.observe(t,sample,cfg)
         self.assertEqual(len(model.blocks),2)
+        auto=Sample(sample)
+        auto.period=1
+        auto[f.CPU_START]=auto.pop(f.CPU)
+        for t in range(300,330):model.observe(t,auto,cfg)
+        self.assertIn('Header RPM',model.blocks[-1])
+        for t in range(330,360):model.observe(t,auto if t<345 else sample,cfg)
+        self.assertNotIn('Header RPM',model.blocks[-1])

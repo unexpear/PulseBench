@@ -87,39 +87,39 @@ class Tracker:
         parts,complete=self.reader()
         last=self.previous
         self.previous=(stamp,now,parts,complete)
-        if network_only:
-            gap=None
-            if last:
-                old_stamp,old_mono,_,old_complete=last
-                dt=now-old_mono
-                if .5<=dt<=period*2 and stamp>old_stamp and abs(stamp-old_stamp-dt)<3:gap=dt
+        elapsed=since=None
+        if last:
+            old_stamp,old_mono,old_parts,old_complete=last
+            dt=now-old_mono
+            if .5<=dt<=period*2 and stamp>old_stamp and abs(stamp-old_stamp-dt)<=.002:
+                elapsed,since=dt,old_stamp
                 complete=complete and old_complete
+        # The database key identifies the sensor snapshot taken before this
+        # scan. Only the two tracker times delimit a process or traffic rate.
+        timing={'since':since}
+        if since is not None:timing['until']=stamp
+        if network_only:
             return {'network_only':True,'accessible':bool(parts),'partial':not complete,
-                    'since':old_stamp if gap else None,**self.resources.traffic_sample(parts,gap)}
+                    **timing,**self.resources.traffic_sample(parts,elapsed)}
         grouped=Counter(app_label(p.name) for p in parts.values())
         grouped.pop(None,None)
         running=sorted(grouped.items(),key=lambda v:v[0].casefold())
-        rates=None;since=None
-        if last:
-            old_stamp,old_mono,old_parts,old_complete=last
-            elapsed=now-old_mono;wall_elapsed=stamp-old_stamp
-            if .5<=elapsed<=period*2 and wall_elapsed>0 and abs(wall_elapsed-elapsed)<3:
-                total=Counter()
-                for pid,p in parts.items():
-                    old=old_parts.get(pid)
-                    if old and old.start==p.start and p.cpu>old.cpu:
-                        total[app_label(p.name) or p.name]+=p.cpu-old.cpu
-                rates=[(name,round(ticks/self.hz/elapsed*100,1)) for name,ticks in total.most_common(TOP)]
-                since=old_stamp
-                complete=complete and old_complete
+        rates=None
+        if since is not None:
+            total=Counter()
+            for pid,p in parts.items():
+                old=old_parts.get(pid)
+                if old and old.start==p.start and p.cpu>old.cpu:
+                    total[app_label(p.name) or p.name]+=p.cpu-old.cpu
+            rates=[(name,round(ticks/self.hz/elapsed*100,1)) for name,ticks in total.most_common(TOP)]
         extra={}
         if self.resources:
-            try:extra=self.resources.collect(parts,elapsed if since is not None else None)
+            try:extra=self.resources.collect(parts,elapsed)
             except (OSError,ValueError,RuntimeError):
                 self.resources.clients.clear()
                 self.resources.net.clear()
                 complete=False
-        return {**extra,'apps':running[:APP_LIMIT],'top':rates,'since':since,
+        return {**extra,'apps':running[:APP_LIMIT],'top':rates,**timing,
                 'partial':not complete or len(running)>APP_LIMIT,'accessible':bool(parts)}
 
 def install(db):

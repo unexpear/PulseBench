@@ -1,4 +1,55 @@
-PULSEBENCH 0.7.8 · Linux x86-64 beta
+PULSEBENCH 0.7.9 · Linux x86-64 beta
+
+Protecting game history
+  Gaming → Protect session keeps the selected game's frame summaries and
+  the surrounding sensor and app history through size, age and manual
+  background cleanup. Unprotect makes a session eligible for cleanup.
+  Sessions recorded at the same time may share protected samples.
+  Explicit deletion of app activity in privacy settings still applies.
+
+  Settings → Storage → Protect new game sessions automatically applies
+  to future games. Existing protection stays in place. This option starts
+  enabled and retained games are protected on upgrade unless an existing
+  age rule expires background readings. Review that rule before upgrading.
+  Protected history can exceed the target. Back up before upgrading or
+  rolling back. Older builds do not enforce game protection.
+
+Other changes in 0.7.9
+  Alerts check each saved reading between refreshes. Samples between two
+  hardware polls remain unobservable. Finish a benchmark or capture before
+  changing sampling. Insights includes available scores from expanded
+  Phoronix runs. Check the log for skipped tests.
+
+  Timing uses the process scan start and end for measured traffic. Older
+  UDP and TCP helper records use the saved interval duration. TCP fallback
+  history without a duration is approximate. Incomplete helper intervals
+  are omitted from comparisons. One slow-frame threshold is shared across
+  the session report and comparison tools. Traffic volume cannot prove lag.
+
+  Hardware & cooling counts stable windows with mean CPU or GPU usage
+  of at least 60%. That threshold describes coverage only. Compare the
+  same scene, resolution and workload before trying a different fan curve.
+  CPU power can use a readable zenergy socket counter when available.
+
+  Check Settings → Dependencies for unconfigured games and network helper
+  readiness. Configure games previews changes and preserves custom commands.
+  Closing Steam is required for launch edits. Linked or modified launchers
+  stay untouched. Temporary log cleanup continues while logging is off.
+
+Fan telemetry update
+  Timeline → Fan PWM includes a separate RPM plot on the same time axis.
+  On IT8696 boards in automatic mode the driver exposes the firmware start
+  setting. See Sensors → auto start or hover a sample to inspect it. Live PWM
+  is unavailable in this mode. Use RPM to see how fan speed actually changes.
+  Older recordings do not identify the mode and retain their original labels.
+
+  A Higher PWM relay reading the same register passes the fixed setting
+  to CoolerControl. The independent temperature curve can still raise case
+  speed. CPU start or GPU start in the band means the relayed setting won.
+  An IT8696 full-speed reading can be matched to a request for 100% when
+  both relay inputs are fresh and agree with the selected channels. A forced
+  override can look identical. The band estimates the likely input only.
+  This update leaves controller profiles, relays and firmware unchanged.
 
 Quick start
   Extract the ZIP, quit any running PulseBench recorder, and open
@@ -223,7 +274,7 @@ Timeline -> Fan PWM
   thermal demand for the Higher PWM profile. The band above the chart shows
   the likely input. Hover or click and use the arrow keys to inspect a sample.
   CPU PWM and GPU PWM mean fan commands. CPU heat and GPU heat refer to
-  the selected sources driving the protection curve. Minimum means 40% airflow.
+  the selected sources driving the protection curve. Minimum means 40% commanded duty.
   The highest request wins. Inputs within one percentage point are treated
   as a tie. Missing data, stale helper files or a difference of more than
   two percentage points from the expected output make attribution unclear.
@@ -445,7 +496,7 @@ Settings in 0.6.5.6
   Clear background history has its own confirmation.
 
   Size checks run at launch and with each saved reading. Cleanup leaves a
-  small margin for new samples. Captures and benchmark traces are protected.
+  small margin for new samples. Pinned games, captures and benchmark traces are protected.
   Size cleanup keeps the latest live reading on write. If protected data
   fills the budget, the database may exceed the target and new background
   history may not accumulate. Check Settings -> Storage for usage.

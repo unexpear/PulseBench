@@ -63,10 +63,11 @@ class Equations(unittest.TestCase):
 
     def test_process_data(self):
         engine=eq.Analysis()
-        data={'network_seconds':2,'network_protocols':[['demo','UDP',2048,1024]],'top':[['demo',34]]}
+        data={'since':8.02,'network_seconds':2,'network_protocols':[['demo','UDP',2048,1024]],'top':[['demo',34]]}
         engine.process(10,data)
         engine.process(11,dict(data,network_partial=True))
         self.assertEqual(engine.series['Traffic · demo · UDP RX KiB/s'].avg,1)
+        self.assertAlmostEqual(engine.series['Traffic · demo · UDP RX KiB/s'].peak_time,10.02)
         self.assertEqual(engine.series['Traffic · demo · UDP RX KiB/s'].n,1)
         self.assertEqual(engine.series['Process · demo · CPU %'].n,2)
 

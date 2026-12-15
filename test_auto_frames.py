@@ -7,6 +7,39 @@ from game_context import FRAME_KEY,AVG_KEY,FPS_KEY
 from traffic_view import covering
 
 class AutoFrames(unittest.TestCase):
+    def test_cleanup_without_capture_only_retires_idle_owned_logs(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'frames'
+            reader=FrameReader(root)
+            def csv(run,name='Game',when=100):
+                p=root/run/(name+'_2026-12-13_15-14-26.csv')
+                p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(b'fps,frametime,elapsed\n60,16,1\n')
+                os.utime(p,(when,when))
+                return p
+            idle=csv('123-99999999')
+            active=csv(f'123-{os.getpid()}')
+            recent=csv('124-99999999',when=200)
+            other=csv('unrelated')
+            unrelated=csv('125-99999999')
+            unrelated.write_text('different,columns\n')
+            os.utime(unrelated,(100,100))
+            link=unrelated.with_name('Link_2026-12-13_15-14-26.csv')
+            link.symlink_to(other)
+            (root/'126-99999999').symlink_to(other.parent)
+            linked=csv('127-99999999')
+            os.link(linked,root/'hard-link')
+            alias=Path(d)/'alias'
+            alias.symlink_to(root)
+            FrameReader(alias).cleanup(401)
+            self.assertTrue(idle.exists())
+            reader.cleanup(401)
+            self.assertFalse(idle.parent.exists())
+            for p in (active,recent,unrelated,other,link,linked):self.assertTrue(p.exists(),p)
+            reader.cleanup(501)
+            self.assertFalse(recent.exists())
+            self.assertTrue(active.exists())
+
     def test_alignment_cleanup_and_split_writes(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'123-456'/'Test_2026-12-13_15-14-26.csv'

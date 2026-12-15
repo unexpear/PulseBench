@@ -168,6 +168,41 @@ class SectionsTests(unittest.TestCase):
             self.assertEqual(tray.showMessage.call_count,2)
             self.assertNotIn('GPU',s.last_notice.text())
 
+    def test_alerts_catch_up_after_ui_delay(self):
+        from unittest.mock import Mock
+        s=self.win.settings
+        s.thresholds['CPU'].setValue(80)
+        s.save.click()
+        with self.db:
+            for i in range(1,141):
+                record(self.db,i,{'CPU Tctl °C':87 if i in (2,3,130) else 55},1)
+        with patch.object(self.win,'tray',Mock()) as tray:
+            s.check_alerts(1)
+            s.check_alerts(140)
+            self.assertEqual(tray.showMessage.call_count,1)
+            s.check_alerts(140)
+            self.assertEqual(tray.showMessage.call_count,2)
+            self.assertFalse(s.triggered)
+            s.check_alerts(140)
+            self.assertEqual(tray.showMessage.call_count,2)
+
+    def test_run_interval_guard_and_game_defaults(self):
+        import game_protection
+        s=self.win.settings
+        old=self.win.period
+        s.interval.setCurrentIndex(s.interval.findData(1))
+        s.protect_games.setChecked(False)
+        with patch.object(self.win.bench,'busy',return_value=True):
+            s.apply()
+            self.assertFalse(s.apply_calibration(1))
+            self.assertEqual(self.win.period,old)
+            self.assertTrue(game_protection.automatic(self.db))
+        with patch.object(self.win.capture,'active',True):
+            s.apply()
+            self.assertEqual(self.win.period,old)
+        s.apply()
+        self.assertFalse(game_protection.automatic(self.db))
+
     def test_new_options_survive_restart_and_restore(self):
         from pulsebench import Window
         from process_context import set_mode,policy,ALL

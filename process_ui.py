@@ -3,7 +3,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox,QDialog,QHBoxLayout,QLabel,QMessageBox,QPlainTextEdit,
     QPushButton,QVBoxLayout)
-from chart_time import stamp_text
+from chart_time import stamp_text,as_local
+from app_traffic import interval_bounds
 from process_context import ALL,CAPTURES,NETWORK,OFF,at,policy,set_mode
 from theme import heading,role
 
@@ -52,6 +53,16 @@ class ProcessPolicy(QDialog):
             with self.db:set_mode(self.db,policy(self.db)[0],clear=True)
         except Error as exc:self.status.setText('Could not clear process context: '+str(exc));return
         self.status.setText('Saved process context cleared. Sensor readings and benchmark results are unchanged.')
+
+def interval_text(stamp,data):
+    if data.get('network_seconds') is not None or data.get('tcp_only'):
+        bounds=interval_bounds(stamp,data)
+        if not bounds:return 'Interval timing unavailable.'
+    else:bounds=data['since'],data.get('until',stamp)
+    def display(t):
+        dt=as_local(t)
+        return f'{dt:%b %d · %I:%M:%S}.{dt.microsecond//1000:03d} {dt:%p}'
+    return f'From {display(bounds[0])} to {display(bounds[1])}'
 
 def network_lines(data):
     if 'network_protocols' in data:
@@ -106,7 +117,7 @@ class ProcessContext(QDialog):
         elif not data.get('accessible'):
             lines.append('No readable processes from this account were reported for this sample.')
         elif data.get('network_only'):
-            if data.get('since'):lines.append('From '+stamp_text(data['since'])+' to '+stamp_text(stamp))
+            if data.get('since') is not None:lines.append(interval_text(stamp,data))
             lines.extend(network_lines(data))
             if data.get('partial'):lines.append('Some processes could not be counted.')
         else:
@@ -115,7 +126,7 @@ class ProcessContext(QDialog):
                 lines.append(f'{name}  ·  {n} process'+('' if n==1 else 'es'))
             if not data.get('apps'):lines.append('No recognized app names were found. Other processes may still have been running.')
             lines.extend(['','TOP CPU PROCESS GROUPS SINCE THE PRIOR SAMPLE'])
-            if data.get('since') is not None:lines.append('From '+stamp_text(data['since'])+' to '+stamp_text(stamp))
+            if data.get('since') is not None:lines.append(interval_text(stamp,data))
             if data.get('top') is None:lines.append('Not enough consecutive CPU counter readings yet.')
             elif not data['top']:lines.append('No measurable CPU activity for processes visible at both samples.')
             else:
@@ -136,7 +147,7 @@ class ProcessContext(QDialog):
         from app_traffic import range_lines
         rows=self.w.graph.rows
         if not rows:return
-        start,end=rows[0][0],rows[-1][0]
+        start,end=self.w.graph.t0,self.w.graph.t1
         dialog=QDialog(self);dialog.setWindowTitle('Traffic in view · UDP + TCP');dialog.resize(640,420)
         layout=QVBoxLayout(dialog)
         text=QPlainTextEdit();text.setReadOnly(True)

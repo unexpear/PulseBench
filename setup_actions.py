@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Explicit setup transactions. Discovery never invokes an installer."""
-import hashlib,json,os,sys,shutil
+import hashlib,json,os,sys,shutil,time
 from pathlib import Path
 from dataclasses import dataclass
 from PySide6.QtCore import Qt,QProcess,QProcessEnvironment
@@ -240,28 +240,36 @@ def local_frames(parent,w):
     on,linked,problem=guided.frame_status()
     if problem:raise ValueError(problem)
     if not guided.mango():return run_action(parent,package('mangohud'))
-    if linked and not on:w.settings.frame_toggle.setChecked(True)
-    else:guided.configure(parent,w)
-    return guided.frame_status()[0]
+    if linked and not on:
+        coverage=guided.game_coverage()
+        if not (coverage.pending or coverage.legacy or coverage.problem):
+            w.settings.frame_toggle.setChecked(True)
+            return guided.frame_status()[0]
+    return bool(guided.configure(parent,w))
 
-def network_needs(w):
+def network_needs(w,helper=None):
     from process_context import policy,OFF
-    from guided import network_socket
+    helper=helper or network_status(w)
     result=[]
     if policy(w.db)[0]==OFF:
         result.append(('Turn on app traffic…','Traffic recording is off. Enable it for future graphs.',local_network))
-    if not network_socket():
+    if not helper.socket:
         result.append(('Enable UDP helper…','UDP and short-lived connections need the optional privileged helper.',install_helper))
-
+    elif helper.problem:
+        result.append(('Verify helper…',helper.problem,install_helper))
     return result
 
-def game_needs(w):
+def game_needs(w,coverage=None):
     import guided
     on,linked,problem=guided.frame_status()
-    if on and linked and guided.mango():return []
     if problem:return [('Recording requirements…',problem,local_frames)]
     if not guided.mango():
         return [('Install MangoHud…','Automatic Steam FPS recording needs MangoHud.',local_frames)]
+    if on and linked:
+        coverage=coverage or guided.game_coverage()
+        if coverage.pending or coverage.legacy or coverage.problem:
+            return [('Review Steam games…',coverage.summary+'. Exit Steam before applying changes.',local_frames)]
+        return []
     return [('Enable game recording…','Enable frame logging for future sessions. Steam launch edits require Steam to be closed.',local_frames)]
 
 def helper_problem():
@@ -374,24 +382,24 @@ def offer_button(parent,w,needs):
     return button
 
 def check(w):
-    """Cheap, read-only preflight. Never run a repair from this path."""
-    from process_context import policy,OFF,NETWORK
+    """Read-only preflight. Never run a repair or wake the network helper."""
+    from process_context import policy,CAPTURES
     from cooling_sync import load_policy,MONITOR
-    games=game_needs(w)
-    traffic=network_needs(w)
-    from guided import network_socket
-    from process_context import CAPTURES
-    if policy(w.db)[0] in (CAPTURES,):
+    import guided
+    coverage=guided.GameCoverage() if guided.frame_status()[2] else guided.game_coverage()
+    games=game_needs(w,coverage)
+    helper=network_status(w)
+    traffic=network_needs(w,helper)
+    if policy(w.db)[0]==CAPTURES:
         traffic.insert(0,('Switch to network only…','Traffic is currently restricted to captures and benchmarks.',local_network))
     return {'games':games,'network':traffic,'sampling':w.period>5,
-            'udp':network_socket(),'monitor':load_policy(w.db)==MONITOR}
+            'game_summary':coverage.summary,'game_issue':coverage.summary if coverage.pending else coverage.problem,
+            'udp':helper.socket,'helper':helper,'monitor':load_policy(w.db)==MONITOR}
 
 def offer_missing(parent,w,feature):
     """Called only by an explicit feature request. Recheck even after a decline."""
     w.readiness=check(w)
     options=w.readiness[feature]
-    if feature=='network' and not options and 'service failed' in helper_status()[0]:
-        options=[('Verify helper…','The UDP service failed. Check the helper before relying on these graphs.',install_helper)]
     if not options:return False
     _,reason,action=options[0]
     previous=getattr(parent,'requirement_reason','')
@@ -414,23 +422,54 @@ stopped=run("stop",base+".service")
 sys.exit(disabled or stopped)
 '''
 
-def helper_status():
+@dataclass(frozen=True)
+class HelperStatus:
+    text:str
+    enabled:bool
+    revoked:bool
+    socket:bool
+    problem:str
+    recent:bool
+
+def network_status(w=None):
     from resources import host
-    from guided import network_socket
+    from guided import network_socket,last_interval
     unit=f'pulsebench-traffic@{os.getuid()}'
     def states(suffix):
         return dict(line.split('=',1) for line in host('/usr/bin/systemctl','show',
             unit+suffix,'-p','ActiveState','-p','UnitFileState').splitlines() if '=' in line)
     sock=states('.socket')
     service=states('.service')
-    online=network_socket() or sock.get('ActiveState') in ('active','activating')
+    available=network_socket()
+    online=available or sock.get('ActiveState') in ('active','activating')
     boot=sock.get('UnitFileState','unknown')
     running=service.get('ActiveState') in ('active','activating','reloading')
-    status=('Socket available' if online else 'Socket unavailable')+' · startup '+boot
-    if service.get('ActiveState')=='failed':status+=' · service failed'
+    failed='failed' in (service.get('ActiveState'),sock.get('ActiveState'))
+    enabled=online or running or boot.startswith('enabled')
+    revoked=boot=='disabled' and service.get('ActiveState') in ('inactive','failed') and sock.get('ActiveState') in ('inactive','failed')
+    status=('Socket available' if available else 'Socket unavailable')+' · startup '+boot
+    problem=''
+    if failed:
+        status+=' · service failed'
+        problem='UDP helper failed. Check Dependencies before relying on traffic graphs.'
+    elif not available:
+        problem='Network helper missing · TCP fallback'
     elif running:status+=' · service running'
-    elif online:status+=' · UDP unverified'
-    return status,online or running or boot.startswith('enabled'),boot=='disabled' and service.get('ActiveState') in ('inactive','failed') and sock.get('ActiveState') in ('inactive','failed')
+    elif service.get('ActiveState')=='inactive':status+=' · service idle'
+    else:status+=' · service state unknown'
+    last=last_interval(w.db) if w is not None and available else None
+    recent=bool(last and not failed and 0<=time.time()-last<=max(60,w.period*3))
+    if available:
+        status+=' · recent complete UDP/TCP measurement' if recent else ' · UDP unverified'
+        if last:
+            try:status+=' · Last complete interval '+time.strftime('%b %d, %H:%M:%S',time.localtime(last))
+            except (ValueError,OverflowError,OSError):pass
+    else:status+=' · TCP fallback'
+    return HelperStatus(status,enabled,revoked,available,problem,recent)
+
+def helper_status():
+    state=network_status()
+    return state.text,state.enabled,state.revoked
 
 def revoke_helper(parent,w):
     unit=f'pulsebench-traffic@{os.getuid()}'

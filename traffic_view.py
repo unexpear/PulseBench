@@ -1,21 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Session-only traffic overlays from opt-in process history."""
 import bisect
-import json
 import math
 from collections import defaultdict
+from app_traffic import recorded_intervals
 
 RX='RX KiB/s'
 TX='TX KiB/s'
 BOTH='UDP + TCP'
 
 def intervals(db,start,end):
-    query='SELECT stamp,data FROM process_context WHERE stamp BETWEEN ? AND ? ORDER BY stamp'
-    for stamp,raw in db.execute(query,(start,end)):
+    for stamp,since,data in recorded_intervals(db,start,end):
         try:
-            data=json.loads(raw)
-            since=data.get('since')
-            if not since or not since<stamp:continue
             active=defaultdict(dict)
             seconds=data.get('network_seconds')
             if seconds and math.isfinite(seconds) and seconds>0:
@@ -28,9 +24,19 @@ def intervals(db,start,end):
                     if direction in ('RX','TX'):active[name,'TCP'][RX if direction=='RX' else TX]=rate
                 source='established TCP only'
             else:continue
-            if active:yield stamp,since,active,source
+            if active or source=='partial':yield stamp,since,active,source
         except (AttributeError,ValueError,TypeError,KeyError,OverflowError):
             continue
+
+def frame_matches(db,start,end,times):
+    """Pair sorted frame peaks with the same (since, end] intervals as Timeline."""
+    traffic=iter(intervals(db,start,end))
+    row=next(traffic,None)
+    for at in times:
+        while row and row[0]<at:row=next(traffic,None)
+        if row and row[1]<at<=row[0]:
+            yield row
+        else:yield None
 
 def choices(db,start,end):
     names=defaultdict(set)
@@ -112,7 +118,11 @@ def refresh(window,begin,end,force,summary=None):
     if summary is not None:data=summary
     elif not force and track.rows and track.t0<=begin and track.t1<=end:
         left=bisect.bisect_left(track.ends,begin)
-        data=old[left:]+list(readings(window.db,max(begin,math.nextafter(track.rows[-1][0],math.inf)),end,choice))
+        # A process interval may end after the corresponding sensor timestamp
+        # or span the old viewport edge. Replace the tail before appending.
+        cutoff=max(begin,track.t1)
+        right=bisect.bisect_left(track.ends,cutoff)
+        data=old[left:right]+list(readings(window.db,cutoff,end,choice))
     else:data=list(readings(window.db,begin,end,choice))
     track.intervals=data
     track.ends=[t for t,_ in data]

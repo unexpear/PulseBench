@@ -5,6 +5,8 @@ import recorder_state
 import auto_frames
 import traffic_view
 import math, json, argparse, bisect, fcntl, html, os, shutil, sqlite3, subprocess, sys, tempfile, threading, time
+import errno, stat
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import QDateTime, QPointF, QRectF, Qt, QTimer
@@ -27,7 +29,7 @@ from settings_ui import Settings, SPANS, SPIKE_MULTIPLIERS
 from storage import DB as DATA_DB, activate as activate_storage
 
 NAME = 'PulseBench'
-VERSION = '0.7.8'
+VERSION = '0.7.9'
 COLORS = PALETTE
 GROUPS = (*PRESETS,CUSTOM_LABEL)
 CUSTOM = len(PRESETS)
@@ -61,8 +63,25 @@ class Collector(threading.Thread):
         self.period=PERIOD
         self.prune_generation=0
         self.storage_full=False
+        self.trim_retry=0
+        self.trim_limit=None
         self.period_set=False
         self.align_next=False
+    def trim_for_sample(self,db,ts,now):
+        # Once protected history alone exceeds the target, an unsuccessful
+        # search for reclaimable rows can walk the entire database. Batch
+        # background cleanup in that case, even at one-second recording.
+        limit=size_limit(db)
+        if not limit or database_usage(db)[0]<=limit*MIB:
+            self.trim_retry=0
+            return 0,False
+        if self.trim_limit==limit and now<self.trim_retry:
+            return 0,True
+        removed=trim_size(db,latest=ts)
+        full=database_usage(db)[0]>limit*MIB
+        self.trim_limit=limit
+        self.trim_retry=now+60 if full else 0
+        return removed,full
     def set_period(self,seconds):
         if seconds not in RECORDING_PERIODS:raise ValueError('Unsupported recording interval')
         with self.cv:
@@ -101,6 +120,7 @@ class Collector(threading.Thread):
                 tracker=None; old_policy=None
                 frames=auto_frames.FrameReader()
                 while True:
+                    frames.cleanup(time.time())
                     with self.cv:
                         if self.done: return
                         now=time.monotonic()
@@ -108,7 +128,7 @@ class Collector(threading.Thread):
                         forced=False
                         if not housekeeping:
                             if self.paused:
-                                self.cv.wait(next_prune-now);continue
+                                self.cv.wait(min(60,next_prune-now));continue
                             if generation!=self.generation:
                                 generation=self.generation
                                 period=self.period
@@ -166,9 +186,7 @@ class Collector(threading.Thread):
                             if proc_data is not None:
                                 try:save_process_context(db,ts,proc_data,current)
                                 except (sqlite3.Error,ValueError):pass
-                            deleted=trim_size(db,latest=ts)
-                            limit=size_limit(db)
-                            full=bool(limit and database_usage(db)[0]>limit*MIB)
+                            deleted,full=self.trim_for_sample(db,ts,time.monotonic())
                             db.commit()
                             self.storage_full=full
                             if deleted:self.prune_generation+=1
@@ -191,7 +209,12 @@ class Plot(QWidget):
         self.pwm_bands=[];self.unit_scales={};self.press=None;self.moved=False; self.initial_end=0
     def area(self):
         right=76 if len(self.unit_scales)>1 or (self.wnd.traffic_choice and len(self.wnd.graph.unit_scales)>1) else 29
-        return QRectF(74,28,max(1,self.width()-74-right),max(1,self.height()-60))
+        top=14 if self is self.wnd.fans and self.wnd.group==PWM_GROUP else 28
+        return QRectF(74,top,max(1,self.width()-74-right),max(1,self.height()-top-32))
+    def series_color(self,index):
+        if self is self.wnd.fans and self.wnd.group==PWM_GROUP:
+            index+=len(self.wnd.graph.series)
+        return COLORS[index%len(COLORS)]
     def set_data(self, rows, keys, t0, t1):
         self.rows=rows; self.timestamps=[ts for ts,_ in rows]; self.series=keys
         self.t0=t0;self.t1=t1;self.unit_scales=scales(keys,rows,self.wnd.prefs['cpu_reference'])
@@ -245,7 +268,7 @@ class Plot(QWidget):
         by_unit=self.unit_scales
         tracks=[k for k in self.series if axes(k) in by_unit]
         units=list(by_unit)
-        unit_colors={u:QColor(COLORS[next(j for j,k in enumerate(self.series) if axes(k)==u)%len(COLORS)]) for u in units}
+        unit_colors={u:QColor(self.series_color(next(j for j,k in enumerate(self.series) if axes(k)==u))) for u in units}
         ranges={k:by_unit[axes(k)] for k in tracks}
         def x(t): return a.left()+a.width()*(t-self.t0)/(self.t1-self.t0)
         def y(k,v):
@@ -291,7 +314,7 @@ class Plot(QWidget):
         p.save();p.setClipRect(a.adjusted(-3,-3,3,3))
         for j,k in enumerate(self.series):
             if k not in ranges:continue
-            color=QColor(COLORS[j%len(COLORS)])
+            color=QColor(self.series_color(j))
             path=QPainterPath();valid=[];prev=None
             for ts,data in self.rows:
                 if k not in data:
@@ -337,7 +360,7 @@ class Plot(QWidget):
                 for j,k in enumerate(self.series):
                     data=self.rows[i][1]
                     if k in data and k in ranges:
-                        p.setPen(QPen(QColor('#e6f4f9'),1));p.setBrush(QColor(COLORS[j%len(COLORS)]))
+                        p.setPen(QPen(QColor('#e6f4f9'),1));p.setBrush(QColor(self.series_color(j)))
                         p.drawEllipse(QPointF(at,y(k,data[k])),4,4)
         p.restore()
         if not ranges:
@@ -376,29 +399,132 @@ def startup_state():
     except OSError:
         return False,False
 
-def write_autostart(enable,dest):
+def write_autostart(enable,dest,transaction=None):
     target=integration_folder()/'io.pulsebench.Recorder.desktop'
     if not startup_state()[1]:
         raise OSError('Cannot safely change the login entry. Check permissions and linked files.')
+    text='[Desktop Entry]\nType=Application\nName=PulseBench\nExec='+desktop_quote(dest)+' --startup\nTerminal=false\n'
+    if transaction is not None:
+        if enable:transaction.stage(target).write_text(text,encoding='utf-8')
+        elif target.exists():transaction.stage(target)  # no replacement means removal
+        return
     if not enable:
         target.unlink(missing_ok=True)
         return
     target.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as workspace:
         staged=Path(workspace)/'entry'
-        staged.write_text('[Desktop Entry]\nType=Application\nName=PulseBench\nExec='+desktop_quote(dest)+' --startup\nTerminal=false\n')
+        staged.write_text(text,encoding='utf-8')
         if not startup_state()[1]:
             raise OSError('Login entry changed during setup.')
         os.replace(staged,target)
 
-def install_per_user(enable):
+def _install_stamp(path):
+    """Identify an installed entry without following a replaced symlink."""
+    def identity(p):
+        try:s=p.lstat()
+        except FileNotFoundError:return None
+        return s.st_mode,s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns
+    info=identity(path)
+    if info is None:return None
+    return info,identity(path/'PulseBench') if stat.S_ISDIR(info[0]) else None
+
+def _place_entry(source,target):
+    # Link regular files without clobbering an entry created concurrently.
+    # Some home filesystems only support same-directory rename.
+    if not stat.S_ISDIR(source.lstat().st_mode):
+        try:
+            os.link(source,target,follow_symlinks=False)
+            return
+        except OSError as e:
+            if e.errno not in (errno.EOPNOTSUPP,errno.EPERM,errno.ENOSYS):raise
+    if os.path.lexists(target):raise FileExistsError(f'{target} changed during setup.')
+    os.replace(source,target)
+
+class _InstallTransaction:
+    """Stage on each target filesystem and hold backups through first launch."""
+    def __init__(self):
+        self.stages=[]
+        self.changed=[]
+        self.lock=None
+
+    def begin(self,root):
+        root.mkdir(parents=True,exist_ok=True)
+        self.lock=os.open(root,os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:fcntl.flock(self.lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise RuntimeError('Another PulseBench installation is in progress.') from None
+
+    def stage(self,target,folder=False):
+        target.parent.mkdir(parents=True,exist_ok=True)
+        original=_install_stamp(target)
+        if original is not None:
+            valid=stat.S_ISDIR if folder else stat.S_ISREG
+            if not valid(original[0][0]) or (original[1] and not stat.S_ISREG(original[1][0])):
+                raise OSError(f'Cannot safely replace {target}. Check for links or unexpected file types.')
+            if folder and original[1] is None and any(target.iterdir()):
+                raise OSError(f'{target} contains files but no PulseBench executable. Check this folder before installing.')
+        work=Path(tempfile.mkdtemp(prefix='.install-',dir=target.parent))
+        self.stages.append((target,work,original))
+        return work/'new'
+
+    def publish(self):
+        for target,work,original in self.stages:
+            new=work/'new'
+            staged=_install_stamp(new)
+            if _install_stamp(target)!=original:
+                raise OSError(f'{target} changed during setup.')
+            if original is not None:os.replace(target,work/'previous')
+            self.changed.append((target,work,None))
+            if _install_stamp(work/'previous')!=original or _install_stamp(target) is not None:
+                raise OSError(f'{target} changed during setup.')
+            if staged is not None:
+                _place_entry(new,target)
+                self.changed[-1]=(target,work,staged)
+
+    def finish(self,*,rollback=False,keep=False):
+        """Retain recovery files if another program changed a target."""
+        retained=set()
+        try:
+            if rollback:
+                for target,work,installed in reversed(self.changed):
+                    try:
+                        if _install_stamp(target)!=installed:
+                            raise OSError('Entry changed during startup.')
+                        previous=work/'previous'
+                        failed=work/'failed'
+                        if installed is not None:
+                            os.replace(target,failed)
+                            if _install_stamp(failed)!=installed:
+                                raise OSError('Entry changed during restore.')
+                        if os.path.lexists(previous):_place_entry(previous,target)
+                    except OSError:
+                        retained.add(work)
+            for _,work,_ in self.stages:
+                if keep and os.path.lexists(work/'previous'):retained.add(work)
+                if work not in retained:shutil.rmtree(work,ignore_errors=True)
+        finally:
+            if self.lock is not None:os.close(self.lock)
+            self.lock=None
+            self.stages.clear()
+            self.changed.clear()
+        if retained:
+            paths=', '.join(map(str,sorted(retained)))
+            if rollback:raise RuntimeError('Could not safely restore every entry. Check recovery files in '+paths)
+            return ' Previous files kept in '+paths
+        return ''
+
+def install_per_user(enable,transaction=None):
     if not getattr(sys,'frozen',False): raise RuntimeError('Use the packaged installer, not the Python source.')
     base,dest=install_paths()
-    dest.parent.parent.mkdir(parents=True,exist_ok=True)
     running=Path(sys.executable).resolve()
-    if dest.resolve()!=running:
-        with tempfile.TemporaryDirectory(prefix='.install-',dir=dest.parent.parent) as tmp:
-            staged=Path(tmp)/'app'; staged.mkdir()
+    batch=transaction or _InstallTransaction()
+    try:
+        batch.begin(dest.parent.parent)
+        if dest.parent.is_symlink() or dest.is_symlink():
+            raise OSError('Cannot safely replace a linked PulseBench installation.')
+        if dest.resolve()!=running:
+            staged=batch.stage(dest.parent,folder=True)
+            staged.mkdir()
             shutil.copy2(running,staged/'PulseBench')
             for name in ('_internal','benchmark'):
                 deps=running.parent/name
@@ -408,21 +534,19 @@ def install_per_user(enable):
                 entry=running.parent/name
                 if entry.is_dir():shutil.copytree(entry,staged/name)
                 elif entry.is_file():shutil.copy2(entry,staged/name)
-            saved=Path(tmp)/'previous'
-            if dest.parent.exists(): os.replace(dest.parent,saved)
-            try: os.replace(staged,dest.parent)
-            except OSError:
-                if saved.exists(): os.replace(saved,dest.parent)
-                raise
-    image=base/'icons/hicolor/scalable/apps/io.pulsebench.Recorder.svg'
-    image.parent.mkdir(parents=True,exist_ok=True)
-    image.write_text(PULSE_SVG,encoding='utf-8')
-    text='[Desktop Entry]\nType=Application\nName=PulseBench\nComment=Local hardware trends and benchmarks\nIcon=io.pulsebench.Recorder\nExec='+desktop_quote(dest)
-    (base/'applications').mkdir(parents=True,exist_ok=True)
-    (base/'applications'/'io.pulsebench.Recorder.desktop').write_text(text+'\nTerminal=false\nCategories=System;Monitor;\n')
-    if enable is not None:write_autostart(enable,dest)
-    state_dir().mkdir(parents=True,exist_ok=True)
-    (state_dir()/'seen').touch()
+        image=base/'icons/hicolor/scalable/apps/io.pulsebench.Recorder.svg'
+        batch.stage(image).write_text(PULSE_SVG,encoding='utf-8')
+        text='[Desktop Entry]\nType=Application\nName=PulseBench\nComment=Local hardware trends and benchmarks\nIcon=io.pulsebench.Recorder\nExec='+desktop_quote(dest)
+        desktop=base/'applications'/'io.pulsebench.Recorder.desktop'
+        batch.stage(desktop).write_text(text+'\nTerminal=false\nCategories=System;Monitor;\n',encoding='utf-8')
+        if enable is not None:write_autostart(enable,dest,batch)
+        seen=state_dir()/'seen'
+        if not seen.exists():batch.stage(seen).touch()
+        batch.publish()
+    except BaseException:
+        batch.finish(rollback=True)
+        raise
+    if transaction is None:batch.finish()
     return dest
 
 def set_autostart(enable):
@@ -438,6 +562,27 @@ def set_autostart(enable):
 def startup_default(installed, seen, enabled):
     """Start on login for new installs, but don't re-enable it on upgrades."""
     return enabled or not (installed or seen)
+
+@contextmanager
+def _installer_lock(base):
+    base.mkdir(parents=True,exist_ok=True)
+    fd=os.open(base/'instance.lock',os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise RuntimeError('Quit PulseBench from its tray menu, then try again.') from None
+        yield
+    finally:os.close(fd)
+
+def _failed_launch(batch,base,process):
+    # Handing the instance lock to the new recorder also lets another launcher
+    # win the race. Never swap an installation out from under a running app.
+    if process is not None and process.poll() is None:
+        return 'PulseBench is still running. Installed files left in place.'+batch.finish(keep=True)
+    try:
+        with _installer_lock(base):batch.finish(rollback=True)
+    except (OSError,RuntimeError) as e:
+        return 'Automatic restore incomplete. '+str(e)+batch.finish(keep=True)
+    return 'Installation rolled back.'
 
 def installer(app,test_click=False):
     base=state_dir()
@@ -464,28 +609,34 @@ def installer(app,test_click=False):
     yes=role(QPushButton('Update and open' if upgrading else 'Install and open'));yes.setDefault(True);buttons.addWidget(yes);col.addLayout(buttons)
     watch=QTimer(box);watch.setInterval(150)
     process=None;report=None;deadline=0
+    batch=_InstallTransaction()
     with tempfile.TemporaryDirectory(prefix='pulsebench-ready-') as temp:
         report=Path(temp)/'status'
         def finish():
             watch.stop()
+            batch.finish()
             box.accept()
         def check():
             if report.is_file():
                 try:result=report.read_text(encoding='utf-8')
                 except OSError:result=''
-                if result=='saved':
+                if result=='saved' and process.poll() in (None,0):
                     if test_click:print('PASS: installer button opened PulseBench and saved a new snapshot.')
                     finish()
                     return
                 if result.startswith('error:'):
-                    fail_open(result.removeprefix('error:'));return
+                    message=result.removeprefix('error:')
+                    if process.poll() is None and time.monotonic()<deadline:
+                        status.setText(message+' Close PulseBench to let the installer restore the previous files.')
+                        return
+                    fail_open(message);return
             if process.poll() is not None:
-                fail_open('Open PulseBench from your application menu to try again.')
+                fail_open('PulseBench exited before startup was confirmed.')
             elif time.monotonic()>=deadline:
-                fail_open('PulseBench is installed and may still be opening. Check its window for recording status.')
+                fail_open('First recording not confirmed. Check the PulseBench window.')
         def fail_open(message):
-            watch.stop();box.setWindowTitle('PulseBench installed')
-            status.setText('Installed, but the first recording could not be confirmed. '+message)
+            watch.stop();box.setWindowTitle('PulseBench startup problem')
+            status.setText(message+' '+_failed_launch(batch,base,process))
             status.show();cancel.setText('Close');cancel.setEnabled(True)
             if test_click:print(status.text(),file=sys.stderr);box.reject()
         def do_install():
@@ -493,11 +644,8 @@ def installer(app,test_click=False):
             yes.setEnabled(False);cancel.setEnabled(False);login.setEnabled(False)
             status.setText('Installing PulseBench for your account…');status.show();app.processEvents()
             try:
-                base.mkdir(parents=True,exist_ok=True)
-                with (base/'instance.lock').open('a') as fd:
-                    try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                    except BlockingIOError:raise RuntimeError('Quit PulseBench from its tray menu, then try again.') from None
-                    dest=install_per_user(login.isChecked() if editable else None)
+                with _installer_lock(base):
+                    dest=install_per_user(login.isChecked() if editable else None,batch)
             except (OSError,RuntimeError) as e:
                 status.setText('Could not install. '+str(e))
                 cancel.setEnabled(True);yes.setEnabled(True);login.setEnabled(editable)
@@ -520,6 +668,8 @@ def installer(app,test_click=False):
             # the real installed child after watching it save a fresh snapshot.
             QTimer.singleShot(100,lambda:QTest.mouseClick(yes,Qt.LeftButton))
         rc=0 if box.exec()==QDialog.Accepted else 1
+        watch.stop()
+        if batch.lock is not None:_failed_launch(batch,base,process)
         if test_click and process and process.poll() is None:
             process.terminate()
             try:process.wait(5)
@@ -541,7 +691,7 @@ class Window(QMainWindow):
         super().__init__();self.db=db;self.collector=collector;self.testing=testing
         tu.load(db)
         self.control=control or state_dir();self.data_base=data_base or self.control
-        self.setWindowTitle(NAME+'  |  Hardware history');self.setWindowIcon(icon())
+        self.setWindowTitle(f'{NAME} {VERSION}  |  Hardware history');self.setWindowIcon(icon())
         self.resize(1060,670);self.setMinimumSize(650,620)
         self.period=recording_period(db)
         self.prefs=preferences(db);self.span=self.prefs['default_minutes']*60;self.end=time.time();self.live=True;self.paused=False
@@ -710,6 +860,12 @@ class Window(QMainWindow):
             self.panel.setFixedWidth(max(188,min(340,self.width()//3)))
         if hasattr(self,"legend"):
             self.legend.setFixedHeight(max(48,min(96,self.height()-572)))
+            self.size_fan_tracks()
+
+    def size_fan_tracks(self):
+        pwm=self.group==PWM_GROUP
+        self.details.setFixedHeight((88 if self.width()<1080 else 72) if pwm else 48)
+        self.fans.setMinimumHeight(112 if pwm and self.height()>=720 and not self.traffic_choice else 91)
 
     def refresh_ram(self):
         # This live display is independent of the historical graph and writes no samples.
@@ -904,7 +1060,7 @@ class Window(QMainWindow):
             self.recent_stamp=stamp
         available=self.chart_available|self.recent_keys|self.game_keys
         if self.group!=CUSTOM:
-            available={k for k in available if belongs(self.group,k) or (self.group==0 and k.endswith(' RPM'))}
+            available={k for k in available if belongs(self.group,k) or (self.group in (0,PWM_GROUP) and k.endswith(' RPM'))}
         available.update(chosen)
         signature=(self.group,available,chosen,self.chart_available)
         if self.line_signature==signature:return
@@ -949,7 +1105,9 @@ class Window(QMainWindow):
     def select_group(self,i):
         self.search.clear()
         if i==CUSTOM and not self.custom_selection:self.series_button.setChecked(True)
-        self.group=i; self.graph.selected=None; self.fans.selected=None; self.refresh(True)
+        self.group=i
+        self.size_fan_tracks()
+        self.graph.selected=None; self.fans.selected=None; self.refresh(True)
     def set_range(self,i):
         span=self.range.itemData(i)
         if isinstance(span,int):self.set_span(span)
@@ -1030,9 +1188,13 @@ class Window(QMainWindow):
                 else html.escape(names[k])+' <b>'+f'{tu.value(k,values[k]):g}'+'</b>' for k in keys if k in values]
         if self.traffic_choice:rows.insert(0,traffic_view.detail(self.traffic_plot,ts))
         if self.group==PWM_GROUP:
-            rows=[f'{html.escape(names[k].removesuffix(" %"))} <b>{values[k]:.1f}%</b>' for k in keys if k in values]
+            rows=[f'{html.escape(names[k].removesuffix(" %"))} <b>{values[k]:.1f}%</b>'
+                  if k.endswith(' %') else f'{html.escape(names[k])} <b>{values[k]:g}</b>'
+                  for k in keys if k in values]
             if self.traffic_choice:rows.append(traffic_view.detail(self.traffic_plot,ts))
             rows.insert(0,fan_pwm.detail(values))
+        elif fan_pwm.CPU in keys and fan_pwm.unverified_cpu(values):
+            rows.insert(0,fan_pwm.CPU_MODE_NOTE)
         self.details.setHtml('<b>'+html.escape(when(ts))+'</b> &nbsp;·&nbsp; '+(' &nbsp; | &nbsp; '.join(rows) or 'Unavailable in this sample'))
     def update_recording_status(self):
         rec=self.collector
@@ -1095,7 +1257,7 @@ class Window(QMainWindow):
         if long_view:
             available=latest_keys(self.db,3)|self.chart_available
             keys=set(self.custom_selection if self.group==CUSTOM else default_series(self.group,available))
-            if self.group==0:keys.update(k for k in available if k.endswith(' RPM'))
+            if self.group in (0,PWM_GROUP):keys.update(k for k in available if k.endswith(' RPM'))
             keys.update(k for k,on in self.overrides.get(GROUPS[self.group],{}).items() if on)
             snapshot=self.reader.get(begin,self.end,sorted(keys),revision,row[0],showing_game)
             if snapshot is None:return
@@ -1129,14 +1291,18 @@ class Window(QMainWindow):
         self.chart_available=extra|{k for _,r in rows for k in r}|{k for _,r in overlay for k in r}
         self.pick.setToolTip(self.pick.currentText())
         keys=list(self.custom_selection) if self.group==CUSTOM else default_series(self.group,self.chart_available,rows)
-        fan_keys=default_fans(self.chart_available,rows) if self.group==0 else []
+        separate_rpm=self.group in (0,PWM_GROUP)
+        fan_keys=default_fans(self.chart_available,rows) if separate_rpm else []
         if self.group!=CUSTOM:
             for channel,show in self.overrides.get(GROUPS[self.group],{}).items():
-                target=fan_keys if self.group==0 and channel.endswith(' RPM') else keys
+                target=fan_keys if separate_rpm and channel.endswith(' RPM') else keys
                 if show and channel not in target:target.append(channel)
                 elif not show and channel in target:target.remove(channel)
         self.sync_lines(set(keys+fan_keys),row[0])
-        show_fans=self.group==0 and bool(fan_keys)
+        show_fans=bool(fan_keys)
+        self.fan_caption.setText('FAN SPEEDS  /  CPU duty unavailable on auto'
+                                 if self.group==PWM_GROUP and fan_pwm.CPU_START in self.chart_available
+                                 else 'FAN SPEEDS  /  SAME TIME AXIS')
         self.fan_caption.setVisible(show_fans);self.fans.setVisible(show_fans)
         self.graph.set_data(rows,keys,begin,self.end)
         self.fans.set_data(rows,fan_keys,begin,self.end)
@@ -1150,19 +1316,21 @@ class Window(QMainWindow):
         names=display_names(chosen)
         self.legend.setToolTip(tu.label('\n'.join(sorted(chosen))))
         parts=[]
+        if fan_pwm.CPU in chosen and any(fan_pwm.unverified_cpu(d) for _,d in rows):
+            parts.append('<b>'+fan_pwm.CPU_MODE_NOTE+'</b><br>')
         for graph in graphs:
             for j,k in enumerate(graph.series):
                 reading=f' · max {tu.value(k,maxes[k]):g}' if k in maxes else ' · no readings'
                 label=names[k]
-                if self.group==PWM_GROUP:
+                if self.group==PWM_GROUP and k.endswith(' %'):
                     label=label.removesuffix(' %')
                     if k in maxes:reading=f' · max {maxes[k]:.1f}%'
-                parts.append(f'<span style="color:{COLORS[j%len(COLORS)]}">● {html.escape(label)}{reading}</span>')
+                parts.append(f'<span style="color:{graph.series_color(j)}">● {html.escape(label)}{reading}</span>')
         if self.group==PWM_GROUP and self.graph.pwm_bands:
             used={label for _,__,label in self.graph.pwm_bands}
             labels=' &nbsp; '.join(f'<span style="color:{color}">■ {label}</span>' for label,color in fan_pwm.COLORS.items() if label in used)
             parts.append('<br>Likely case fan input &nbsp; '+labels)
-            self.legend.setToolTip('Estimated from fan duty and thermal demand. Within 1 percentage point is a tie. More than 2 points from the expected duty is unclear. The dashed line shows thermal demand.')
+            self.legend.setToolTip('The dashed line shows thermal demand. The band estimates the strongest input from the configured mix and fresh relay readings. Within 1 point is a tie. More than 2 points off is unclear. On firmware-controlled IT8696 fans the relay reads a fixed start setting. Check RPM below for actual speed. A forced 100% override can look like a matching request.')
         if overlay and showing_game and not self.game_overlay:
             label=f'Steam {self.auto_game}' if self.auto_game else 'Automatic gameplay'
             parts.append(f'<span style="color:#83b8ff">{label}</span>')
@@ -1177,7 +1345,7 @@ class Window(QMainWindow):
             fmt=lambda v:f'{v:.1f}'.rstrip('0').rstrip('.') if abs(v)<100 else f'{v:.0f}'
             spans=' &nbsp; · &nbsp; '.join(f'{fmt(lo)}–{fmt(hi)} {html.escape(u)}' for u,(lo,hi) in self.graph.unit_scales.items())
             parts.append(f'<br><span style="color:{MUTED}">Independent scales: {spans}</span>')
-        eligible=sum(1 for k in self.chart_available if belongs(self.group,k) or self.group==0 and k.endswith(' RPM'))
+        eligible=sum(1 for k in self.chart_available if belongs(self.group,k) or separate_rpm and k.endswith(' RPM'))
         if self.group!=CUSTOM and eligible>len(chosen):parts.append(f'<br><span style="color:{MUTED}">{len(chosen)} of {eligible} sensors shown · open Sensors for more</span>')
         if long_view:parts.append('Peak view · zoom in for individual samples')
         if not parts:parts.append('Choose Sensors to show a custom set of lines.')

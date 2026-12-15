@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal, Qt
 from telemetry import iter_history
-from timeline_views import default_series,PRESETS
+from timeline_views import default_series,PRESETS,PWM_GROUP
 import auto_frames
 import traffic_view
 
@@ -98,7 +98,7 @@ class OverviewReader(QObject):
                     if cancelled():return
                     if group>=0 and group<len(PRESETS):
                         missing=set(default_series(group,available,rows))-set(keys)
-                        if group==0:missing.update(k for k in available if k.endswith(' RPM') and k not in keys)
+                        if group in (0,PWM_GROUP):missing.update(k for k in available if k.endswith(' RPM') and k not in keys)
                         if missing:
                             rows=reduce_rows(iter_history(db,begin,end),set(keys)|missing,width,cancelled)
                     frames=[]

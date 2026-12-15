@@ -94,15 +94,17 @@ class Actions(unittest.TestCase):
         with patch('setup_actions.confirm',return_value=False) as confirm,patch('setup_actions.QProcess') as proc:
             s.nav.setCurrentRow(s.dependencies_index)
             confirm.assert_not_called()
-            self.assertIn('Off',s.dependencies['traffic'][0].text())
+            self.assertIn('Recording off',s.dependencies['traffic'][0].text())
             self.assertFalse(sa.revoke_helper(s,self.w))
             self.assertTrue(confirm.call_args.args[-1])
             proc.assert_not_called()
         with patch('setup_actions.confirm',return_value=True):
             s.dependencies['traffic'][1].itemAt(1).widget().click()
             self.assertEqual(policy(self.db)[0],NETWORK)
+            self.db.execute("INSERT INTO process_context VALUES (1,'{}')")
             s.dependencies['traffic'][1].itemAt(1).widget().click()
             self.assertEqual(policy(self.db)[0],OFF)
+            self.assertIn('previous history retained',s.dependencies['traffic'][0].text())
             cs.save_policy(self.db,cs.MANUAL)
             s.refresh_dependencies()
             s.dependencies['controller'][1].itemAt(0).widget().click()
@@ -114,6 +116,127 @@ class Actions(unittest.TestCase):
             'ActiveState=inactive\nUnitFileState=disabled','ActiveState=inactive']):
             self.assertEqual(sa.helper_status()[1:],(True,False))
             self.assertEqual(sa.helper_status()[1:],(False,True))
+
+    def test_monitor_only_ignores_unused_features(self):
+        import guided
+        self.w.startup.blockSignals(True)
+        self.w.startup.setChecked(False)
+        self.w.startup.blockSignals(False)
+        with patch('guided.frame_status',return_value=(False,False,'Native Steam missing.')):
+            self.assertEqual(guided.health(self.w),[])
+        with patch('guided.frame_status',return_value=(True,False,'Native Steam missing.')):
+            self.assertIn('Native Steam missing.',guided.health(self.w))
+        with patch('guided.frame_status',return_value=(True,True,'Unsupported Steam configuration.')),patch('guided.mango',return_value=True):
+            self.assertIn('Unsupported Steam',sa.game_needs(self.w)[0][1])
+
+    def test_network_health_reports_recent_idle_and_failed_without_activation(self):
+        import guided,time,json
+        from process_context import set_mode
+        set_mode(self.db,NETWORK)
+        now=time.time()
+        def add(t,partial=False):
+            self.db.execute('INSERT INTO process_context VALUES (?,?)',(t,json.dumps({
+                'network_seconds':1,'network_partial':partial,'network_protocols':[]})))
+        add(now-7200)
+        add(now-5,True)
+        service='inactive'
+        def host(*args):
+            return ('ActiveState=active\nUnitFileState=enabled' if args[2].endswith('.socket')
+                    else 'ActiveState='+service)
+        with patch('guided.network_socket',return_value=True),patch('resources.host',side_effect=host),patch('app_traffic.snapshot') as snap:
+            idle=sa.network_status(self.w)
+            self.assertIn('service idle',idle.text)
+            self.assertIn('UDP unverified',idle.text)
+            self.assertFalse(idle.problem)
+            service='active'
+            add(now-1)
+            self.assertTrue(sa.network_status(self.w).recent)
+            service='failed'
+            self.w.readiness=state=sa.check(self.w)
+            self.assertFalse(state['helper'].recent)
+            self.assertIn('service failed',state['helper'].text)
+            self.assertIn('Verify helper',state['network'][0][0])
+            self.assertTrue(any('UDP helper failed' in s for s in guided.health(self.w)))
+            self.w.settings.refresh_dependencies()
+            self.assertIn('service failed',self.w.settings.dependencies['helper'][0].text())
+            snap.assert_not_called()
+
+    def test_launcher_custom_and_default_state_lock(self):
+        import subprocess
+        wrapper=Path('pulsebench-game').read_text().replace('/usr/bin/systemd-run',"printf '%s\\n'")
+        self.assertNotIn('systemd-run',wrapper)
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            config=home/'.config/pulsebench'
+            config.mkdir(parents=True)
+            (config/'record-frames').touch()
+            (config/'recorder').touch(mode=0o700)
+            for state in (home/'.local/state',home/'custom state'):
+                env={'HOME':tmp,'PATH':'/usr/bin'}
+                if state.name=='custom state':env['XDG_STATE_HOME']=str(state)
+                result=subprocess.run(['/usr/bin/bash','-c',wrapper,'launcher','123','/usr/bin/true'],
+                    env=env,capture_output=True,text=True,check=True)
+                self.assertTrue((state/'pulsebench/instance.lock').is_file())
+                self.assertIn('--setenv=XDG_STATE_HOME='+str(state),result.stdout.splitlines())
+
+    def test_steam_review_new_games_old_launcher_and_untouched_custom_options(self):
+        import guided,steam_frames as steam,hashlib,sys
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp)
+            vdf=home/'userdata/1/config/localconfig.vdf'
+            vdf.parent.mkdir(parents=True)
+            config=home/'config'
+            config.mkdir()
+            flag=config/'record-frames'
+            flag.touch()
+            dest=home/'app/PulseBench'
+            (dest.parent/'source').mkdir(parents=True)
+            dest.touch(mode=0o700)
+            (config/'recorder').symlink_to(dest)
+            (dest.parent/'source/pulsebench-game').write_bytes(b'new wrapper')
+            launcher=home/'launcher'
+            old=b'old wrapper'
+            launcher.write_bytes(old)
+            launcher.chmod(0o700)
+            games={'11':'Existing','22':'New title','33':'Personal setup'}
+            with patch.multiple(steam,home=home,steam=home,config=config,launcher=launcher,
+                                PREVIOUS_LAUNCHER=hashlib.sha256(old).hexdigest()), \
+                 patch('steam_frames.installed',return_value=games),patch('auto_frames.switch',return_value=flag), \
+                 patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',str(dest)), \
+                 patch('pulsebench.install_paths',return_value=(dest.parent,dest)),patch('guided.mango',return_value=True), \
+                 patch('guided.QMessageBox.information'),patch('guided.QMessageBox.warning') as warning:
+                empty='\t'*4+'"apps"\n'+'\t'*4+'{\n'+'\t'*4+'}\n'
+                original=steam.update(empty,['11','33']).replace(str(launcher)+' 33','CUSTOM')
+                vdf.write_text(original)
+                state=sa.check(self.w)
+                self.assertIn('1 of 3',state['game_summary'])
+                self.assertIn('1 to review',state['game_summary'])
+                self.assertIn('launcher update',state['game_summary'])
+                self.assertIn('Review Steam',state['games'][0][0])
+                with patch('setup_actions.confirm',return_value=False) as confirm:
+                    self.assertFalse(sa.local_frames(self.w,self.w))
+                    preview=confirm.call_args.args[2]
+                    self.assertIn('New title',preview)
+                    self.assertIn('Personal setup · Custom launch options preserved',preview)
+                    self.assertIn('Replace the previous',preview)
+                self.assertEqual(launcher.read_bytes(),old)
+                self.assertEqual(vdf.read_text(),original)
+                self.assertFalse(list(config.glob('*.bak')))
+                with patch('setup_actions.confirm',return_value=True) as confirm:
+                    launcher.write_bytes(b'custom wrapper')
+                    guided.configure(self.w,self.w)
+                    confirm.assert_not_called()
+                    warning.assert_called_once()
+                    self.assertEqual(launcher.read_bytes(),b'custom wrapper')
+                    self.assertEqual(vdf.read_text(),original)
+                    launcher.write_bytes(old)
+                    self.assertTrue(guided.configure(self.w,self.w))
+                    self.assertEqual(launcher.read_bytes(),b'new wrapper')
+                    self.assertEqual(vdf.read_text(),steam.update(original,['22']))
+                    self.assertIn('2 of 3',guided.game_coverage().summary)
+                    self.assertEqual(sa.game_needs(self.w),[])
+                    self.assertTrue(guided.remove_launchers(self.w,self.w))
+                    self.assertEqual(vdf.read_text(),steam.update(original,['11'],True))
 
     def test_revoke_command_scope(self):
         import os,subprocess
