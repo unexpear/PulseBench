@@ -6,7 +6,7 @@ PulseBench records Linux PC performance locally. When a game stutters, line up t
 
 **No account required. Monitor only by default.** Setup leaves your fan curves alone. Sending a curve to CoolerControl requires a separate review and confirmation.
 
-[Install PulseBench](#install-and-start-recording) · [Record a game](#record-a-game) · [Optional features](#optional-features) · [Report a bug](https://github.com/unexpear/PulseBench/issues/new/choose)
+[Install PulseBench](#install-and-start-recording) · [Steam launcher setup](#steam-launcher-setup) · [Record a game](#record-a-game) · [Optional features](#optional-features) · [Report a bug](https://github.com/unexpear/PulseBench/issues/new/choose)
 
 ## Keeping a game session
 
@@ -56,9 +56,22 @@ Expect `PulseBench-0.7.9-Linux-x86_64.zip: OK`. If verification fails, do not ru
 
 </details>
 
+## Steam launcher setup
+
+Want automatic FPS and frame times? Install PulseBench first, then open **Settings → Dependencies → Steam and MangoHud**.
+
+1. Sign in to native Steam once using a single account. Finish downloads and exit Steam completely using **Steam → Exit**.
+2. If MangoHud is missing, review **Install MangoHud**. Installing it may require an administrator password.
+3. Choose **Configure games**. Review the games to change and the ones PulseBench will skip. Only confirm if the list looks right. PulseBench backs up Steam’s `localconfig.vdf` before editing launch options, skips custom commands and enables local logging. The launcher setup itself needs no administrator password.
+4. Restart Steam and launch a configured game. Run **Configure games** again after installing more games.
+
+To check an entry, open **Steam → Library → game properties → General → Launch Options**. A configured game has the absolute path to `pulsebench-game`, its numeric Steam app ID and `%command%`. Let PulseBench fill this in. Keep any custom options you already use.
+
+**To undo**, exit Steam and choose **Disconnect games** in the same Dependencies section. Review the list before confirming. This removes unchanged PulseBench launch entries, stops future automatic logging and keeps existing recordings. Use manual MangoHud import if automatic setup is unavailable.
+
 ## Record a game
 
-Open **Settings → Dependencies**. With native Steam signed in once, exit Steam completely and review **Configure games**. Install MangoHud if prompted. Relaunch Steam and play a game. In **Gaming**, select the recorded session and click **Load graphs**. For traffic comparisons, enable app traffic before starting the game. CPU and GPU monitoring work without game or network setup.
+With recording running, play a configured game. In **Gaming**, select the recorded session and click **Load graphs**. For traffic comparisons, enable app traffic before starting the game. CPU and GPU monitoring work without game or network setup.
 
 ## Run from source
 
